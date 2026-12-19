@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unseen — thirteen animations, ten of them from invented premises</title>
+<meta name="description" content="Thirteen animations by Samuel Mbau, each from a premise that, as far as he can tell, nobody had animated. They run live in the browser.">
+<meta name="author" content="Samuel Mbau">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<style>
+  :root { color-scheme: dark; --bg: #0c0d11; --ink: #f1ece1; --dim: #9a968d; --line: #2a2b33; --gold: #e2b443; }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body { margin: 0; color: var(--ink); font: 16px/1.55 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 72px 28px 96px; }
+  header { max-width: 720px; margin-bottom: 56px; }
+  .eyebrow { font: 11px/1 ui-monospace, Consolas, monospace; letter-spacing: .18em; text-transform: uppercase; color: var(--gold); }
+  h1 { font-size: clamp(44px, 7vw, 84px); line-height: .98; font-weight: 500; font-style: italic; margin: 18px 0 22px; letter-spacing: -.01em; }
+  header p { margin: 0 0 12px; color: #cfcabf; font-size: 18px; }
+  header p.small { color: var(--dim); font-size: 15px; }
+  .by { margin: 0 0 30px; }
+  .by a, footer a { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 4px; }
+  .by a { font: 11px/1 ui-monospace, Consolas, monospace; letter-spacing: .14em; color: var(--dim); }
+  .by a:hover, .by a:focus-visible, footer a:hover, footer a:focus-visible { color: var(--ink); text-decoration-color: currentColor; }
+
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 26px; }
+  a.card { display: block; color: inherit; text-decoration: none; border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+    background: #111217; transition: border-color .25s, transform .25s; }
+  a.card:hover, a.card:focus-visible { border-color: #5b5a55; transform: translateY(-3px); outline: none; }
+  a.card.hero { grid-column: 1 / -1; }
+  .frame { position: relative; aspect-ratio: 16 / 10; background: #000; }
+  .hero .frame { aspect-ratio: 16 / 7; }
+  .frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
+  .text { padding: 20px 24px 24px; }
+  .no { font: 11px/1 ui-monospace, Consolas, monospace; letter-spacing: .14em; color: var(--dim); }
+  .no b { font-weight: 400; color: var(--gold); }
+  h2 { font-size: 30px; font-weight: 500; font-style: italic; margin: 8px 0 8px; }
+  .text p { margin: 0; color: #cfcabf; }
+  .text p.how { margin-top: 10px; color: var(--dim); font-size: 14.5px; }
+
+  .room { max-width: 720px; margin: 76px 0 30px; }
+  .room h2 { font-size: clamp(30px, 4vw, 44px); margin: 14px 0 12px; }
+  .room p { margin: 0; color: #cfcabf; font-size: 17px; }
+
+  footer { margin-top: 64px; padding-top: 28px; border-top: 1px solid var(--line); color: var(--dim); font-size: 15px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+  footer h3 { margin: 0 0 8px; font: 11px/1 ui-monospace, Consolas, monospace; letter-spacing: .16em; text-transform: uppercase; color: var(--ink); }
+  footer p { margin: 0 0 8px; }
+  code, kbd { font: 12.5px ui-monospace, Consolas, monospace; color: #dcd7cb; }
+  kbd { border: 1px solid var(--line); border-radius: 3px; padding: 1px 5px; }
+  @media (max-width: 800px) {
+    .grid, footer { grid-template-columns: 1fr; }
+    .hero .frame { aspect-ratio: 16 / 10; }
+    .wrap { padding-top: 48px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p class="by"><a href="../index.html#unseen">← Samuel Mbau</a></p>
+    <div class="eyebrow">Thirteen animations</div>
+    <h1>Unseen</h1>
+    <p>None of these is a flow field, a flock, a fractal or a particle fountain. Each starts from a premise that,
+       as far as I can tell, nobody has animated — and then simply follows the consequences.</p>
+    <p class="small">They run live below. Click one to open it full-window.</p>
+  </header>
+
+  <div class="grid">
+    <a class="card hero" href="pieces/slow-light.html">
+      <div class="frame"><iframe src="pieces/slow-light.html?embed" loading="lazy" tabindex="-1" title="Slow Light, running"></iframe></div>
+      <div class="text">
+        <div class="no">01 — INVENTED PHYSICS</div>
+        <h2>Slow Light</h2>
+        <p>Light crosses the page at walking pace, and each colour has its own speed. So every shadow arrives late, and arrives three times.</p>
+        <p class="how">Cyan is where red light has not arrived yet; magenta is missing green; yellow is missing blue. The spirals are the past positions of each planet, still travelling.</p>
+      </div>
+    </a>
+
+    <a class="card" href="pieces/revival.html">
+      <div class="frame"><iframe src="pieces/revival.html?embed" loading="lazy" tabindex="-1" title="Revival, running"></iframe></div>
+      <div class="text">
+        <div class="no">02 — HIDDEN ARITHMETIC &nbsp;<b>NOW WITH SOUND</b></div>
+        <h2>Revival</h2>
+        <p>Hundreds of thousands of points fly in straight lines and are never steered. At every simple fraction of the cycle, the drawing they left reassembles itself.</p>
+        <p class="how">Their speeds are whole numbers, so at time p/q the drawing returns q × q times over. Open it and press <kbd>A</kbd> to hear the same arithmetic: a note that smears in the fog and locks onto its q-th harmonic when the drawings return.</p>
+      </div>
+    </a>
+
+    <a class="card" href="pieces/flatland-loom.html">
+      <div class="frame"><iframe src="pieces/flatland-loom.html?embed&amp;warm=120" loading="lazy" tabindex="-1" title="Flatland Loom, running"></iframe></div>
+      <div class="text">
+        <div class="no">03 — AN IMPOSSIBLE CAMERA</div>
+        <h2>Flatland Loom</h2>
+        <p>An eye in a flat world sees one line of colour. Every line it has ever seen is woven into a cloth, newest at the top.</p>
+        <p class="how">Nothing is drawn in 3-D. Discs become tubes, a waltzing pair becomes a helix, a spinning square a twisted ribbon — the depth is time.</p>
+      </div>
+    </a>
+
+    <a class="card" href="pieces/clockwork-plankton.html">
+      <div class="frame"><iframe src="pieces/clockwork-plankton.html?embed&amp;warm=1500" loading="lazy" tabindex="-1" title="Clockwork Plankton, running"></iframe></div>
+      <div class="text">
+        <div class="no">04 — A MECHANICAL ECOLOGY</div>
+        <h2>Clockwork Plankton</h2>
+        <p>Gears with no machine drift in a current. Where two touch they mesh, and motors wake whole colonies into colour.</p>
+        <p class="how">Every tooth really interlocks: each gear's angle is derived from its parent's, so branches roll around one another like planet gears.</p>
+      </div>
+    </a>
+
+    <a class="card" href="pieces/kintsugi.html">
+      <div class="frame"><iframe src="pieces/kintsugi.html?embed&amp;warm=3400" loading="lazy" tabindex="-1" title="Kintsugi, running"></iframe></div>
+      <div class="text">
+        <div class="no">05 — A RITUAL WITHOUT AN END</div>
+        <h2>Kintsugi</h2>
+        <p>A plate that is never allowed to stay mended: struck, reassembled and gilded again and again, until it is more seam than plate.</p>
+        <p class="how">Each new break cuts straight across every earlier repair. Four glazes take turns; click a plate to choose where it breaks.</p>
+      </div>
+    </a>
+  </div>
+
+  <div class="room">
+    <div class="eyebrow">Second room</div>
+    <h2>Three you can put your hand into</h2>
+    <p>The first five play whether or not anyone is there. These three follow your pointer once you open them,
+       and carry on by themselves when you leave them alone.</p>
+  </div>
+
+  <div class="grid">
+    <a class="card hero" href="pieces/lightwake.html">
+      <div class="frame"><iframe src="pieces/lightwake.html?embed&amp;warm=300" loading="lazy" tabindex="-1" title="Lightwake, running"></iframe></div>
+      <div class="text">
+        <div class="no">06 — YOU CARRY THE LAMP &nbsp;<b>NOW WITH SOUND AND AFTERGLOW</b></div>
+        <h2>Lightwake</h2>
+        <p>The Slow Light world, but the lamp follows your pointer. Move faster than its light and the light piles up behind you into a wake, one for each colour.</p>
+        <p class="how">A slow lamp is seen in one place. One that has outrun its light is seen in three or more places at once, and the bright edges are where two of those sightings merge. Click to flash. Press <kbd>P</kbd> and the paving keeps glowing wherever you outran your light, so you can paint with it; press <kbd>A</kbd> to hear each colour as a note, bent by your motion.</p>
+      </div>
+    </a>
+
+    <a class="card" href="pieces/shadowfall.html">
+      <div class="frame"><iframe src="pieces/shadowfall.html?embed&amp;warm=500" loading="lazy" tabindex="-1" title="Shadowfall, running"></iframe></div>
+      <div class="text">
+        <div class="no">07 — A NEW SUBSTANCE</div>
+        <h2>Shadowfall</h2>
+        <p>Shadow is a substance. It settles like soot wherever the light is blocked, and when the light comes back it lets go and falls.</p>
+        <p class="how">Still things grow deep shadows and quick things pale ones. Night is shadow settling on the whole wall, and at dawn it peels off in strips. Your pointer casts one too; click to put out the light.</p>
+      </div>
+    </a>
+
+    <a class="card" href="pieces/heavy-light.html">
+      <div class="frame"><iframe src="pieces/heavy-light.html?embed&amp;warm=260" loading="lazy" tabindex="-1" title="Heavy Light, running"></iframe></div>
+      <div class="text">
+        <div class="no">08 — LIGHT WITH WEIGHT &nbsp;<b>NOW WITH SOUND AND AFTERGLOW</b></div>
+        <h2>Heavy Light</h2>
+        <p>Light leaves the lamp at a set speed and then falls like anything thrown. So a lamp lights a dome and no higher, and each colour's dome is a different size.</p>
+        <p class="how">Every lit point is reached twice, once directly and once by light lobbed over the top, so shadows are curved and doubled. You carry the lamp; click to flash and watch the ring sink. <kbd>P</kbd> leaves an afterglow, and with <kbd>A</kbd> you hear every flash arrive twice.</p>
+      </div>
+    </a>
+  </div>
+
+  <div class="room">
+    <div class="eyebrow">Third room</div>
+    <h2>One that is true</h2>
+    <p>Everything above runs on a rule that was made up. This one runs on a real one that few people have watched,
+       and it is the first piece built around its sound. Open it and press <kbd>A</kbd>.</p>
+  </div>
+
+  <div class="grid">
+    <a class="card hero" href="pieces/singing-ice.html">
+      <div class="frame"><iframe src="pieces/singing-ice.html?embed&amp;warm=420" loading="lazy" tabindex="-1" title="Singing Ice, running"></iframe></div>
+      <div class="text">
+        <div class="no">09 — A TRUE THING, SLOWED DOWN &nbsp;<b>WITH SOUND</b></div>
+        <h2>Singing Ice</h2>
+        <p>On lake ice, high notes travel faster than low ones. So nobody standing on it hears a knock: they hear a whistle that falls, and the further away the knock, the longer the fall.</p>
+        <p class="how">Each knock sends out one ring per note, violet fastest, so the set spreads as it grows. You listen from the ring in the middle. Cracks open by themselves; click to skip a stone and hear each hop fall for longer than the last.</p>
+      </div>
+    </a>
+  </div>
+
+  <div class="room">
+    <div class="eyebrow">Fourth room</div>
+    <h2>One from the deep</h2>
+    <p>Back to a rule that was made up: the slow light of the first room, taken two kilometres down,
+       where the only light is what the animals make and everything in the water is hunting by it.</p>
+  </div>
+
+  <div class="grid">
+    <a class="card hero" href="pieces/midnight-zone.html">
+      <div class="frame"><iframe src="pieces/midnight-zone.html?embed&amp;warm=420" loading="lazy" tabindex="-1" title="Midnight Zone, running"></iframe></div>
+      <div class="text">
+        <div class="no">10 — SLOW LIGHT, DEEP WATER &nbsp;<b>WITH SOUND</b></div>
+        <h2>Midnight Zone</h2>
+        <p>Two kilometres down, light is slower than the animals. A flash leaves as three shells you can watch, blue first and red last, and nothing is seen except where a shell is passing over it.</p>
+        <p class="how">Lanternfish talk in flashes and dart off afterwards, so the dragonfish that swim to a flash arrive where the prey used to be. The anglerfish never moves: its lure says what they say, from the same place every time, and they come to it. Now and then a sperm whale goes by behind it all, seen only in slices. Click to flash, and press <kbd>A</kbd> to hear each shell arrive.</p>
+      </div>
+    </a>
+  </div>
+
+  <div class="room">
+    <div class="eyebrow">Fifth room</div>
+    <h2>Further out</h2>
+    <p>The other rooms bend a rule, or slow a true one down until it can be watched. This one goes further out:
+       a direction that is not there to point in, the nearest world that is not ours, and a field where everything
+       is true and nothing is shown.</p>
+  </div>
+
+  <div class="grid" id="further">
+    <a class="card hero" href="pieces/kata.html">
+      <div class="frame"><iframe src="pieces/kata.html?embed&amp;warm=400" loading="lazy" tabindex="-1" title="Kata, running"></iframe></div>
+      <div class="text">
+        <div class="no">11 — A DIRECTION WE DON'T HAVE &nbsp;<b>NEW · WITH SOUND</b></div>
+        <h2>Kata</h2>
+        <p>An animal lies across a fourth direction. It is rigid and only turns, and the glass beads you see are the slice of it that happens to be in our space, swelling and parting as it goes. It takes seeds out of sealed glass without opening it.</p>
+        <p class="how">Its arm leaves our space before the glass and comes back inside it; nothing ever crosses the wall. Every twenty seconds it has turned into its own mirror image. Scroll to slide our space ana or kata and watch the pieces join up; the eggs vanish at once, because they have no thickness there. Press <kbd>A</kbd>: every bead that arrives says so.</p>
+      </div>
+    </a>
+    <a class="card" href="pieces/staring-world.html">
+      <div class="frame"><iframe src="pieces/staring-world.html?embed" loading="lazy" tabindex="-1" title="A World That Stares, running"></iframe></div>
+      <div class="text">
+        <div class="no">12 — THE NEAREST OTHER WORLD &nbsp;<b>NEW · WITH SOUND</b></div>
+        <h2>A World That Stares</h2>
+        <p>Proxima b is real: the nearest planet beyond our own system, with a year of eleven days. It probably keeps one face to its star for ever. Whether it has sea or air nobody knows. If it has, it may be ice all round, with one open eye of ocean under a sun that never moves.</p>
+        <p class="how">A small climate runs underneath: starlight in, heat out, and winds laid down in the pattern that other people's simulations of such worlds report. The left and right arrows thin or thicken the air, and over half a minute the eye narrows or opens; how far it narrows in thin air is this piece's own guess, and the code says so. Click for a flare: the light turns blue-white at once, and the aurora comes when the particles arrive. The star is drawn its true size in that sky, and the bright pair beside it is Alpha Centauri. Press <kbd>A</kbd> for the wind.</p>
+      </div>
+    </a>
+    <a class="card" href="pieces/what-the-snow-kept.html">
+      <div class="frame"><iframe src="pieces/what-the-snow-kept.html?embed&amp;warm=420" loading="lazy" tabindex="-1" title="What the Snow Kept, running"></iframe></div>
+      <div class="text">
+        <div class="no">13 — ONLY THE TRACKS &nbsp;<b>NEW · WITH SOUND</b></div>
+        <h2>What the Snow Kept</h2>
+        <p>A field of snow, and one night. The animals are never shown: only where each foot came down, and the sound of it. Sometimes a trail simply stops, between two wing marks.</p>
+        <p class="how">The gaits are real and the spacing is life size. A hare's big hind feet land ahead of its forefeet, a fox trots in one straight line, a mouse stitches with its tail dragged between. The fox follows whatever crossed before it; the hare sits tight, then leaves in bounds nearly three metres long. At dawn the low sun makes the whole night readable, and then it snows. Click to snap a twig, and press <kbd>A</kbd> to hear each animal by its footfall.</p>
+      </div>
+    </a>
+  </div>
+
+  <footer>
+    <div>
+      <h3>In every piece</h3>
+      <p><kbd>space</kbd> pause &nbsp; <kbd>S</kbd> save a still &nbsp; <kbd>V</kbd> record video &nbsp; <kbd>R</kbd> new seed &nbsp; <kbd>F</kbd> fullscreen &nbsp; <kbd>H</kbd> hide text &nbsp; <kbd>A</kbd> sound, where a piece has it</p>
+      <p>Add <code>?seed=42</code> to a piece's address to get the same run every time.</p>
+    </div>
+    <div>
+      <h3>Making the next one</h3>
+      <p>Each piece is a single file in <code>pieces/</code> with its premise written at the top; <code>lib/kit.js</code> gives it a canvas, a clock, seeded randomness, optional sound and the keys above.</p>
+      <p>Made by <a href="../index.html">Samuel Mbau</a>, 2026.</p>
+    </div>
+  </footer>
+</div>
+<script>
+  // Previews that have scrolled out of view are paused, so thirteen live pieces never all run at once.
+  const seen = new Map();
+  const tell = (frame) => {
+    if (frame.contentWindow) frame.contentWindow.postMessage({ kit: seen.get(frame) === false ? 'pause' : 'play' }, '*');
+  };
+  const watcher = new IntersectionObserver((entries) => {
+    for (const e of entries) { seen.set(e.target, e.isIntersecting); tell(e.target); }
+  }, { rootMargin: '120px' });
+  document.querySelectorAll('.frame iframe').forEach((frame) => {
+    watcher.observe(frame);
+    frame.addEventListener('load', () => tell(frame));
+  });
+</script>
+</body>
+</html>

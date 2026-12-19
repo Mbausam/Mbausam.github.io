@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kintsugi</title>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+'use strict';
+/*
+  KINTSUGI
+
+  Premise: kintsugi mends a broken bowl with gold, so the break becomes the best part.
+  Here the plate is never allowed to stay mended. It is struck, comes apart, is put
+  back, and gold runs into the cracks — again and again, each new break cutting across
+  all the old repairs — until the plate is more seam than plate. Then a new plate.
+
+  How it works: the plate is a single image (glaze + every cured seam so far). A break
+  is a web of cells around the impact point; each fragment is drawn as that image seen
+  through its own cell, with its own small motion. When the pieces are back, gold is
+  painted along the cell borders and becomes part of the image for next time.
+*/
+
+const S = Kit.stage({ maxDpr: 2 });
+const ctx = S.ctx;
+const TAU = Math.PI * 2;
+
+let W, H, Rp, P, px;                 // canvas, plate radius, plate-image size, device pixel
+let plate, pctx, table, shadowImg;
+let RIM = [];                        // the plate outline as a polygon, for clipping cells
+let goldAll = [];                    // every cured seam piece (for glints)
+let styleIx = Math.floor(Kit.num('glaze', Kit.rand() * 4)), breakNo = 0, breaksPlanned = 17, clay = '#cfc6b4';   // ?glaze=0..3
+let phase = 'enter', pt = 0, cur = null, pending = null, lastImpact = null, clock = 0;
+
+/* ================= glazes ================= */
+function ring(c, r, width, colour) {
+  c.strokeStyle = colour; c.lineWidth = width;
+  c.beginPath(); c.arc(0, 0, r, 0, TAU); c.stroke();
+}
+function radial(c, stops, r) {
+  const g = c.createRadialGradient(0, 0, 0, 0, 0, r);
+  for (const [at, col] of stops) g.addColorStop(at, col);
+  return g;
+}
+
+const GLAZES = [
+  function sometsuke(c) {                                  // blue and white
+    clay = '#d3ccbd';
+    c.fillStyle = radial(c, [[0, '#f6f3ea'], [0.7, '#efece2'], [1, '#e2dfd6']], Rp);
+    c.fillRect(-Rp, -Rp, 2 * Rp, 2 * Rp);
+    const blue = '#1f3f93';
+    c.save();                                              // seigaiha: overlapping wave scales
+    c.beginPath(); c.arc(0, 0, 0.62 * Rp, 0, TAU); c.clip();
+    const s = 0.105 * Rp;
+    let row = 0;
+    for (let y = -0.62 * Rp - s; y < 0.62 * Rp + 2 * s; y += s * 0.5, row++) {
+      for (let x = -0.62 * Rp - 2 * s + (row & 1 ? s : 0); x < 0.62 * Rp + 2 * s; x += 2 * s) {
+        c.fillStyle = '#f3f0e6';
+        c.beginPath(); c.arc(x, y, s, 0, TAU); c.fill();
+        c.strokeStyle = blue;
+        for (const [k, w, a] of [[1, 0.020, 0.95], [0.72, 0.014, 0.8], [0.45, 0.012, 0.7], [0.2, 0.012, 0.6]]) {
+          c.globalAlpha = a; c.lineWidth = w * Rp * 0.55;
+          c.beginPath(); c.arc(x, y, s * k, 0, TAU); c.stroke();
+        }
+        c.globalAlpha = 1;
+      }
+    }
+    c.restore();
+    ring(c, 0.628 * Rp, 0.012 * Rp, blue); ring(c, 0.655 * Rp, 0.005 * Rp, blue);
+    ring(c, 0.775 * Rp, 0.005 * Rp, blue); ring(c, 0.93 * Rp, 0.005 * Rp, blue); ring(c, 0.957 * Rp, 0.013 * Rp, blue);
+    c.strokeStyle = blue; c.lineWidth = 0.011 * Rp;        // a wave round the rim, with dots
+    c.beginPath();
+    for (let i = 0; i <= 720; i++) {
+      const a = i / 720 * TAU, r = (0.853 + 0.036 * Math.sin(16 * a)) * Rp;
+      c.lineTo(r * Math.cos(a), r * Math.sin(a));
+    }
+    c.stroke();
+    c.fillStyle = blue;
+    for (let i = 0; i < 32; i++) {                         // one dot tucked into every bend of the wave
+      const a = (0.25 + 0.5 * i) / 16 * TAU, r = (i & 1 ? 0.892 : 0.815) * Rp;
+      c.beginPath(); c.arc(r * Math.cos(a), r * Math.sin(a), 0.011 * Rp, 0, TAU); c.fill();
+    }
+  },
+  function celadon(c) {                                    // pale jade, carved
+    clay = '#b9b6a4';
+    c.fillStyle = radial(c, [[0, '#c3dbc8'], [0.66, '#a5c9b1'], [1, '#86b199']], Rp);
+    c.fillRect(-Rp, -Rp, 2 * Rp, 2 * Rp);
+    for (let i = 0; i < 24; i++) {                         // fluted rim: a dark cut with a light lip
+      const a = i / 24 * TAU;
+      for (const [off, col, w] of [[0, 'rgba(40, 90, 70, 0.26)', 0.010], [0.012, 'rgba(255, 255, 255, 0.30)', 0.006]]) {
+        c.strokeStyle = col; c.lineWidth = w * Rp; c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(0.775 * Rp * Math.cos(a + off), 0.775 * Rp * Math.sin(a + off));
+        c.quadraticCurveTo(0.87 * Rp * Math.cos(a + off + 0.05), 0.87 * Rp * Math.sin(a + off + 0.05),
+          0.955 * Rp * Math.cos(a + off + 0.03), 0.955 * Rp * Math.sin(a + off + 0.03));
+        c.stroke();
+      }
+    }
+    for (const r of [0.2, 0.42, 0.64]) { ring(c, r * Rp, 0.008 * Rp, 'rgba(40, 90, 70, 0.20)'); ring(c, r * Rp + 0.008 * Rp, 0.005 * Rp, 'rgba(255, 255, 255, 0.24)'); }
+    c.strokeStyle = 'rgba(40, 90, 70, 0.16)'; c.lineWidth = 0.007 * Rp;      // a carved peony, loosely
+    for (let k = 0; k < 9; k++) {
+      const a = k / 9 * TAU;
+      c.beginPath();
+      c.moveTo(0.03 * Rp * Math.cos(a), 0.03 * Rp * Math.sin(a));
+      c.bezierCurveTo(0.2 * Rp * Math.cos(a - 0.5), 0.2 * Rp * Math.sin(a - 0.5), 0.2 * Rp * Math.cos(a + 0.5), 0.2 * Rp * Math.sin(a + 0.5), 0.03 * Rp * Math.cos(a + 0.7), 0.03 * Rp * Math.sin(a + 0.7));
+      c.stroke();
+    }
+  },
+  function tenmoku(c) {                                    // iron-black with hare's-fur streaks
+    clay = '#4f3a2e';
+    c.fillStyle = radial(c, [[0, '#15100e'], [0.6, '#1c1310'], [0.86, '#3a2114'], [0.965, '#8a4f22'], [1, '#4a2a14']], Rp);
+    c.fillRect(-Rp, -Rp, 2 * Rp, 2 * Rp);
+    c.lineCap = 'round';
+    for (let i = 0; i < 1400; i++) {
+      const a = Kit.range(0, TAU), r0 = Kit.range(0.2, 0.93) * Rp, len = Kit.range(0.05, 0.26) * Rp;
+      c.strokeStyle = `rgba(${Kit.irange(170, 225)}, ${Kit.irange(100, 150)}, ${Kit.irange(40, 80)}, ${Kit.range(0.04, 0.2)})`;
+      c.lineWidth = Kit.range(0.5, 1.5) * px;
+      c.beginPath(); c.moveTo(r0 * Math.cos(a), r0 * Math.sin(a)); c.lineTo((r0 + len) * Math.cos(a), (r0 + len) * Math.sin(a)); c.stroke();
+    }
+    for (let i = 0; i < 420; i++) {                        // oil spots
+      const a = Kit.range(0, TAU), r = Math.sqrt(Kit.rand()) * 0.6 * Rp;
+      c.fillStyle = `rgba(175, 195, 215, ${Kit.range(0.08, 0.3)})`;
+      c.beginPath(); c.arc(r * Math.cos(a), r * Math.sin(a), Kit.range(0.5, 2.1) * px, 0, TAU); c.fill();
+    }
+  },
+  function shino(c) {                                      // thick cream glaze, fire blush, iron brushwork
+    clay = '#c2ac8e';
+    c.fillStyle = radial(c, [[0, '#f3ecdf'], [0.75, '#ece2cf'], [1, '#dccfb6']], Rp);
+    c.fillRect(-Rp, -Rp, 2 * Rp, 2 * Rp);
+    for (let i = 0; i < 8; i++) {
+      const a = Kit.range(0, TAU), r = Kit.range(0.3, 0.95) * Rp, rad = Kit.range(0.14, 0.4) * Rp;
+      const g = c.createRadialGradient(r * Math.cos(a), r * Math.sin(a), 0, r * Math.cos(a), r * Math.sin(a), rad);
+      g.addColorStop(0, `rgba(214, 112, 58, ${Kit.range(0.2, 0.42)})`); g.addColorStop(1, 'rgba(214, 112, 58, 0)');
+      c.fillStyle = g; c.fillRect(-Rp, -Rp, 2 * Rp, 2 * Rp);
+    }
+    c.lineCap = 'round';                                   // grasses, in iron oxide
+    const base = Kit.range(0, TAU), bx = 0.42 * Rp * Math.cos(base), by = 0.42 * Rp * Math.sin(base);
+    for (let k = 0; k < 6; k++) {
+      const a = base + Math.PI + Kit.range(-0.75, 0.75), len = Kit.range(0.45, 0.95) * Rp, bend = Kit.range(-0.5, 0.5);
+      for (let s = 0; s < 40; s++) {
+        const u0 = s / 40, u1 = (s + 1) / 40;
+        const pt = (u) => { const aa = a + bend * u * u; return [bx + len * u * Math.cos(aa), by + len * u * Math.sin(aa)]; };
+        const A = pt(u0), B = pt(u1);
+        c.strokeStyle = `rgba(72, 38, 20, ${0.78 - 0.3 * u0})`;
+        c.lineWidth = (0.034 * (1 - u0) + 0.004) * Rp;
+        c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.stroke();
+      }
+    }
+    for (let i = 0; i < 500; i++) {                        // pinholes
+      const a = Kit.range(0, TAU), r = Math.sqrt(Kit.rand()) * 0.97 * Rp;
+      c.fillStyle = `rgba(120, 70, 40, ${Kit.range(0.12, 0.4)})`;
+      c.beginPath(); c.arc(r * Math.cos(a), r * Math.sin(a), Kit.range(0.4, 1.4) * px, 0, TAU); c.fill();
+    }
+  },
+];
+
+function makePlate() {
+  pctx.setTransform(1, 0, 0, 1, 0, 0);
+  pctx.clearRect(0, 0, P, P);
+  pctx.save();
+  pctx.translate(P / 2, P / 2);
+  pctx.beginPath(); pctx.arc(0, 0, Rp, 0, TAU); pctx.clip();
+  pctx.lineCap = 'butt';
+  GLAZES[styleIx % GLAZES.length](pctx);
+  pctx.globalAlpha = 1;
+  // the form of the plate: a shallow well, a slope, a rim
+  pctx.fillStyle = radial(pctx, [[0, 'rgba(0,0,0,0)'], [0.63, 'rgba(0,0,0,0)'], [0.70, 'rgba(0,0,0,0.13)'], [0.755, 'rgba(0,0,0,0.02)'],
+    [0.775, 'rgba(255,255,255,0.14)'], [0.82, 'rgba(255,255,255,0)'], [0.95, 'rgba(0,0,0,0)'], [1, 'rgba(0,0,0,0.26)']], Rp);
+  pctx.fillRect(-Rp, -Rp, 2 * Rp, 2 * Rp);
+  pctx.save();                                              // a soft window reflection in the glaze
+  pctx.rotate(-0.6); pctx.translate(-0.08 * Rp, -0.42 * Rp); pctx.scale(1, 0.42);
+  const g = pctx.createRadialGradient(0, 0, 0, 0, 0, 0.5 * Rp);
+  g.addColorStop(0, 'rgba(255,255,255,0.20)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  pctx.fillStyle = g; pctx.fillRect(-Rp, -Rp, 2 * Rp, 2 * Rp);
+  pctx.restore();
+  pctx.restore();
+}
+
+/* ================= stage set ================= */
+function layout() {
+  W = S.w; H = S.h; px = S.dpr;
+  Rp = Math.round(Math.min(W, H) * 0.405);
+  P = 2 * Rp + 8;
+  plate = document.createElement('canvas'); plate.width = P; plate.height = P;
+  pctx = plate.getContext('2d');
+  RIM = Array.from({ length: 144 }, (_, i) => [Rp * 1.0006 * Math.cos(i / 144 * TAU), Rp * 1.0006 * Math.sin(i / 144 * TAU)]);
+
+  table = document.createElement('canvas'); table.width = W; table.height = H;
+  const t = table.getContext('2d');
+  const g = t.createRadialGradient(W * 0.46, H * 0.44, 0, W * 0.5, H * 0.5, Math.hypot(W, H) * 0.62);
+  g.addColorStop(0, '#2a2c35'); g.addColorStop(0.55, '#1a1b22'); g.addColorStop(1, '#0b0b0f');
+  t.fillStyle = g; t.fillRect(0, 0, W, H);
+  const img = t.getImageData(0, 0, W, H), d = img.data;    // a little cloth grain
+  for (let y = 0, i = 0; y < H; y++) {
+    const rowTone = (Math.sin(y * 1.7) + Math.sin(y * 0.37)) * 1.2;
+    for (let x = 0; x < W; x++, i += 4) {
+      const n = (Math.random() - 0.5) * 9 + rowTone + Math.sin(x * 1.9) * 1.1;
+      d[i] += n; d[i + 1] += n; d[i + 2] += n;
+    }
+  }
+  t.putImageData(img, 0, 0);
+
+  const m = Math.round(Rp * 0.5);                           // the plate's shadow on the cloth, baked once
+  shadowImg = document.createElement('canvas'); shadowImg.width = shadowImg.height = P + 2 * m;
+  const s = shadowImg.getContext('2d');
+  s.shadowColor = 'rgba(0, 0, 0, 0.72)'; s.shadowBlur = 0.11 * Rp; s.shadowOffsetX = 0.035 * Rp + 4000; s.shadowOffsetY = 0.06 * Rp;
+  s.beginPath(); s.arc(P / 2 + m - 4000, P / 2 + m, Rp * 0.99, 0, TAU); s.fill();
+  shadowImg.margin = m;
+}
+
+// a resized window keeps its plate, seams and all: the image is simply rescaled
+function resize() {
+  const old = plate, k0 = Rp;
+  layout();
+  const k = Rp / k0, size = old.width * k;
+  pctx.drawImage(old, (P - size) / 2, (P - size) / 2, size, size);
+  const scalePiece = (p) => { p.x1 *= k; p.y1 *= k; p.x2 *= k; p.y2 *= k; p.mx *= k; p.my *= k; p.w *= k; p.d *= k; };
+  goldAll.forEach(scalePiece);
+  if (cur) {                                               // a break in progress is rescaled too
+    cur.cx *= k; cur.cy *= k; cur.maxDist *= k;
+    cur.pieces.forEach(scalePiece);
+    for (const f of cur.frags) {
+      f.x *= k; f.y *= k; f.d *= k; f.A *= k;
+      f.polys = f.polys.map((poly) => poly.map((p) => [p[0] * k, p[1] * k]));
+      f.path = fragmentPath(f.polys);
+    }
+  }
+  if (lastImpact) { lastImpact.x *= k; lastImpact.y *= k; }
+  pending = null;
+}
+
+function fragmentPath(polys) {
+  const path = new Path2D();
+  for (const poly of polys) {
+    path.moveTo(poly[0][0], poly[0][1]);
+    for (let i = 1; i < poly.length; i++) path.lineTo(poly[i][0], poly[i][1]);
+    path.closePath();
+  }
+  return path;
+}
+
+/* ================= breaking ================= */
+function clipToPlate(poly) {
+  const safe = (Rp * 0.999) ** 2;
+  if (poly.every((p) => p[0] * p[0] + p[1] * p[1] < safe)) return poly;
+  let out = poly;
+  for (let k = 0; k < RIM.length && out.length; k++) {
+    const A = RIM[k], B = RIM[(k + 1) % RIM.length], ex = B[0] - A[0], ey = B[1] - A[1], inp = out;
+    out = [];
+    for (let i = 0; i < inp.length; i++) {
+      const p = inp[i], q = inp[(i + 1) % inp.length];
+      const sp = ex * (p[1] - A[1]) - ey * (p[0] - A[0]), sq = ex * (q[1] - A[1]) - ey * (q[0] - A[0]);
+      if (sp >= 0) out.push(p);
+      if ((sp >= 0) !== (sq >= 0)) { const u = sp / (sp - sq); out.push([p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u]); }
+    }
+  }
+  return out;
+}
+function areaCentroid(poly) {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i], q = poly[(i + 1) % poly.length], k = p[0] * q[1] - q[0] * p[1];
+    a += k; cx += (p[0] + q[0]) * k; cy += (p[1] + q[1]) * k;
+  }
+  a *= 0.5;
+  return Math.abs(a) < 1e-6 ? { a: 0, x: 0, y: 0 } : { a: Math.abs(a), x: cx / (6 * a), y: cy / (6 * a) };
+}
+
+function makeBreak(cx, cy) {
+  const n = Kit.irange(7, 11), B = 3, base = Kit.range(0, TAU);
+  const radii = [Kit.range(0.10, 0.17), Kit.range(0.27, 0.40), Kit.range(0.55, 0.78)];
+  // V[j][b]: ray j at ring b.  ring 0 is the impact, ring B+1 is far outside the plate
+  const V = [];
+  for (let j = 0; j < n; j++) {
+    let ang = base + (j + Kit.range(-0.27, 0.27)) * TAU / n;
+    const row = [[cx, cy]];
+    for (let b = 0; b < B; b++) {
+      ang += Kit.range(-0.07, 0.07);
+      const r = radii[b] * Rp * Kit.range(0.84, 1.16);
+      row.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
+    }
+    ang += Kit.range(-0.05, 0.05);
+    row.push([cx + 3.2 * Rp * Math.cos(ang), cy + 3.2 * Rp * Math.sin(ang)]);
+    V.push(row);
+  }
+  // cells (j, b) and which of them stay joined: a missing crack merges two cells
+  const cell = (j, b) => ((j + n) % n) * (B + 1) + b;
+  const parent = Array.from({ length: n * (B + 1) }, (_, i) => i);
+  const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+  const skipChord = [0, 0.12, 0.28, 0.36], skipRay = [0, 0.10, 0.30, 0.45];
+  const edges = [];
+  for (let j = 0; j < n; j++) {
+    for (let b = 0; b <= B; b++) {
+      edges.push({ a: V[j][b], b: V[j][b + 1], c1: cell(j - 1, b), c2: cell(j, b), skip: Kit.rand() < skipRay[b] });
+      if (b >= 1) edges.push({ a: V[j][b], b: V[(j + 1) % n][b], c1: cell(j, b - 1), c2: cell(j, b), skip: Kit.rand() < skipChord[b] });
+    }
+  }
+  for (const e of edges) if (e.skip) parent[find(e.c1)] = find(e.c2);
+
+  // fragments
+  const byRoot = new Map();
+  for (let j = 0; j < n; j++) {
+    for (let b = 0; b <= B; b++) {
+      const raw = b === 0 ? [V[j][0], V[j][1], V[(j + 1) % n][1]] : [V[j][b], V[j][b + 1], V[(j + 1) % n][b + 1], V[(j + 1) % n][b]];
+      const poly = clipToPlate(raw), ac = areaCentroid(poly);
+      if (poly.length < 3 || ac.a < 4 * px * px) continue;
+      const root = find(cell(j, b));
+      if (!byRoot.has(root)) byRoot.set(root, { polys: [], a: 0, x: 0, y: 0 });
+      const f = byRoot.get(root);
+      f.polys.push(poly); f.a += ac.a; f.x += ac.x * ac.a; f.y += ac.y * ac.a;
+    }
+  }
+  const frags = [...byRoot.values()];
+  let dmax = 1;
+  for (const f of frags) {
+    f.x /= f.a; f.y /= f.a;
+    f.d = Math.hypot(f.x - cx, f.y - cy);
+    dmax = Math.max(dmax, f.d);
+    f.path = fragmentPath(f.polys);
+  }
+  for (const f of frags) {
+    const near = Math.exp(-f.d / (0.42 * Rp));
+    const dir = f.d > 1 ? [(f.x - cx) / f.d, (f.y - cy) / f.d] : [Math.cos(base), Math.sin(base)];
+    f.ux = dir[0]; f.uy = dir[1];
+    f.A = Rp * (0.024 + 0.085 * near) * Kit.range(0.8, 1.25);
+    f.rot = Kit.range(-1, 1) * (0.018 + 0.075 * near);
+    f.tilt = Kit.range(-1, 1);
+    f.delayOut = f.d / (5 * Rp);
+    f.delayIn = (1 - f.d / dmax) * 0.45;
+  }
+
+  // seams: every crack that separates two different fragments, cut into short pieces
+  const pieces = [], limit = (Rp - 1.5 * px) ** 2, stepLen = 3.5 * px, wBase = 0.0095 * Rp;
+  let maxDist = 0;
+  for (const e of edges) {
+    if (find(e.c1) === find(e.c2)) continue;
+    const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1]), m = Math.max(1, Math.ceil(len / stepLen));
+    const f1 = Kit.range(0.02, 0.05) / px, f2 = Kit.range(0.09, 0.16) / px, p1 = Kit.range(0, TAU), p2 = Kit.range(0, TAU);
+    for (let i = 0; i < m; i++) {
+      const u0 = i / m, u1 = (i + 1) / m;
+      const x1 = e.a[0] + (e.b[0] - e.a[0]) * u0, y1 = e.a[1] + (e.b[1] - e.a[1]) * u0;
+      const x2 = e.a[0] + (e.b[0] - e.a[0]) * u1, y2 = e.a[1] + (e.b[1] - e.a[1]) * u1;
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      if (mx * mx + my * my > limit) continue;
+      const s = u0 * len;
+      const w = wBase * (0.95 + 0.30 * Math.sin(s * f1 + p1) + 0.16 * Math.sin(s * f2 + p2));
+      const d = Math.hypot(mx - cx, my - cy);
+      maxDist = Math.max(maxDist, d);
+      pieces.push({ x1, y1, x2, y2, mx, my, w, d });
+    }
+  }
+  return { cx, cy, frags, pieces, maxDist, shake: Kit.range(0, TAU) };
+}
+
+/* ================= gold ================= */
+// Seam pieces are stroked in a few width classes, so thousands of pieces cost a handful of strokes.
+const BINS = 5;
+function strokeBinned(c, pieces, keep, widthOf, dx, dy) {
+  let lo = Infinity, hi = 0;
+  for (const p of pieces) { if (p.w < lo) lo = p.w; if (p.w > hi) hi = p.w; }
+  const paths = Array.from({ length: BINS }, () => null);
+  for (const p of pieces) {
+    if (!keep(p)) continue;
+    const b = Math.min(BINS - 1, Math.floor((p.w - lo) / (hi - lo + 1e-9) * BINS));
+    if (!paths[b]) paths[b] = new Path2D();
+    paths[b].moveTo(p.x1 + dx, p.y1 + dy);
+    paths[b].lineTo(p.x2 + dx, p.y2 + dy);
+  }
+  for (let b = 0; b < BINS; b++) {
+    if (!paths[b]) continue;
+    c.lineWidth = widthOf(lo + (hi - lo) * (b + 0.5) / BINS);
+    c.stroke(paths[b]);
+  }
+}
+function paintGold(c, pieces, keep) {
+  if (!pieces.length) return;
+  c.lineCap = 'round';
+  c.strokeStyle = 'rgba(64, 38, 6, 0.80)';                  // a dark footing, lower right
+  strokeBinned(c, pieces, keep, (w) => w + 1.7 * px, 0.5 * px, 0.75 * px);
+  c.strokeStyle = '#b9811f';
+  strokeBinned(c, pieces, keep, (w) => w + 0.3 * px, 0, 0);
+  c.strokeStyle = '#e2b443';
+  strokeBinned(c, pieces, keep, (w) => w * 0.72, -0.1 * px, -0.15 * px);
+  c.strokeStyle = 'rgba(255, 240, 180, 0.9)';               // the lit ridge, upper left
+  strokeBinned(c, pieces, keep, (w) => w * 0.26, -0.2 * px, -0.3 * px);
+}
+
+/* ================= the sequence ================= */
+const T_OPEN = 1.0, T_HOLD = 2.5, T_CLOSE = 1.5, T_GOLD = 4.3, GOLD_SPEED = 0.72, T_CURE = 1.0, REST = 2.4;
+const easeOutBack = (u) => 1 + 2.2 * Math.pow(u - 1, 3) + 1.2 * Math.pow(u - 1, 2);
+const easeInOut = (u) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+const openness = (f, t) =>
+  easeOutBack(Kit.clamp((t - f.delayOut) / T_OPEN, 0, 1)) * (1 - easeInOut(Kit.clamp((t - T_HOLD - f.delayIn) / T_CLOSE, 0, 1)));
+
+function chooseImpact() {
+  if (pending) { const p = pending; pending = null; return p; }
+  let best = null;
+  for (let i = 0; i < 10; i++) {
+    const a = Kit.range(0, TAU), r = Math.sqrt(Kit.rand()) * 0.76 * Rp, p = { x: r * Math.cos(a), y: r * Math.sin(a) };
+    best = p;
+    if (!lastImpact || Math.hypot(p.x - lastImpact.x, p.y - lastImpact.y) > 0.45 * Rp) break;
+  }
+  return best;
+}
+
+// the mend becomes part of the plate
+function commit() {
+  pctx.save();
+  pctx.setTransform(1, 0, 0, 1, P / 2, P / 2);
+  pctx.globalCompositeOperation = 'source-atop';
+  paintGold(pctx, cur.pieces, () => true);
+  pctx.restore();
+  for (const p of cur.pieces) goldAll.push(p);
+  cur = null; phase = 'rest'; pt = 0;
+}
+
+function step(dt) {
+  clock += dt;
+  pt += dt;
+  if (phase === 'enter' && pt > 1.8) { phase = 'rest'; pt = 0; }
+  else if (phase === 'rest' && (pt > REST || pending)) {
+    if (breakNo >= breaksPlanned && !pending) { phase = 'finale'; pt = 0; }
+    else {
+      const p = chooseImpact();
+      lastImpact = p;
+      cur = makeBreak(p.x, p.y);
+      breakNo++;
+      phase = 'break'; pt = 0;
+    }
+  } else if (phase === 'break') {
+    const goldEnd = T_GOLD + cur.maxDist / (GOLD_SPEED * Rp);
+    if (pt > goldEnd + T_CURE) commit();
+  } else if (phase === 'finale' && pt > 7) { phase = 'exit'; pt = 0; }
+  else if (phase === 'exit' && pt > 1.6) {
+    styleIx++; breakNo = 0; breaksPlanned = Kit.irange(14, 19); goldAll = [];
+    makePlate();
+    phase = 'enter'; pt = 0;
+  }
+}
+
+/* ================= drawing ================= */
+function glints(c) {                                       // light sliding across the old gold
+  if (!goldAll.length) return;
+  const period = 6.5, u = (clock % period) / period;
+  const nx = Math.cos(0.6), ny = Math.sin(0.6), pos = (u * 3.2 - 1.6) * Rp, half = 0.13 * Rp;
+  c.save();
+  c.globalCompositeOperation = 'lighter';
+  c.lineCap = 'round';
+  for (const [lo, hi, alpha] of [[0, 0.45, 0.55], [0.45, 1, 0.22]]) {
+    c.strokeStyle = `rgba(255, 244, 200, ${alpha})`;
+    strokeBinned(c, goldAll, (p) => { const k = Math.abs(p.mx * nx + p.my * ny - pos) / half; return k >= lo && k < hi; }, (w) => w * 0.8, 0, 0);
+  }
+  c.restore();
+}
+
+function drawWholePlate(alpha, lift) {
+  const cx = W / 2, cy = H / 2 + lift, m = shadowImg.margin;
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(shadowImg, cx - P / 2 - m, cy - P / 2 - m);
+  ctx.fillStyle = clay;                                     // the foot of the plate, seen below the rim
+  ctx.beginPath(); ctx.arc(cx, cy + 0.012 * Rp, Rp, 0, TAU); ctx.fill();
+  ctx.drawImage(plate, cx - P / 2, cy - P / 2);
+  ctx.globalAlpha = 1;
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(table, 0, 0);
+  const cx = W / 2, cy = H / 2;
+
+  if (phase === 'enter' || phase === 'exit') {
+    const u = phase === 'enter' ? easeInOut(Kit.clamp(pt / 1.6, 0, 1)) : 1 - easeInOut(Kit.clamp(pt / 1.4, 0, 1));
+    drawWholePlate(u, (1 - u) * 0.05 * Rp);
+    return;
+  }
+  if (phase !== 'break') {
+    drawWholePlate(1, 0);
+    ctx.setTransform(1, 0, 0, 1, cx, cy);
+    glints(ctx);
+    return;
+  }
+
+  const t = pt, b = cur;
+  const jolt = Math.exp(-t / 0.09) * 0.012 * Rp;            // the blow
+  const jx = cx + jolt * Math.cos(b.shake + t * 90), jy = cy + jolt * Math.sin(b.shake * 1.7 + t * 70);
+  const th = 0.012 * Rp, m = shadowImg.margin;
+  ctx.globalAlpha = 0.85;
+  ctx.drawImage(shadowImg, jx - P / 2 - m, jy - P / 2 - m);
+  ctx.globalAlpha = 1;
+
+  const place = (f, s, dy) => {
+    ctx.setTransform(1, 0, 0, 1, jx + f.ux * f.A * s + f.x, jy + f.uy * f.A * s + f.y + dy);
+    ctx.rotate(f.rot * s);
+    ctx.translate(-f.x, -f.y);
+  };
+  for (const f of b.frags) {                               // bodies of the fragments, and their shadows
+    const s = openness(f, t);
+    place(f, s, th);
+    if (s > 0.01) {
+      ctx.shadowColor = `rgba(0, 0, 0, ${0.5 * Math.min(1, s * 3)})`;
+      ctx.shadowBlur = 0.05 * Rp; ctx.shadowOffsetX = 0.012 * Rp; ctx.shadowOffsetY = 0.03 * Rp;
+    }
+    ctx.fillStyle = clay;
+    ctx.fill(f.path);
+    ctx.shadowColor = 'transparent';
+  }
+  for (const f of b.frags) {                               // glazed faces
+    const s = openness(f, t);
+    ctx.save();
+    place(f, s, 0);
+    ctx.clip(f.path);
+    ctx.drawImage(plate, -P / 2, -P / 2);
+    if (s > 0.01) {                                        // a tipped fragment catches or loses the light
+      ctx.fillStyle = f.tilt > 0 ? `rgba(255, 255, 255, ${0.11 * s * f.tilt})` : `rgba(0, 0, 0, ${-0.14 * s * f.tilt})`;
+      ctx.fillRect(-P / 2, -P / 2, P, P);
+    }
+    ctx.restore();
+  }
+
+  ctx.setTransform(1, 0, 0, 1, jx, jy);
+  const closed = Kit.smooth(T_HOLD + T_CLOSE + 0.35, T_HOLD + T_CLOSE + 0.6, t);
+  const front = (t - T_GOLD) * GOLD_SPEED * Rp;
+  if (t < 0.5 || closed > 0) {                             // hairline cracks: at the blow, and once the pieces are home
+    const a = t < 0.5 ? 0.8 * (1 - t / 0.5) : 0.6 * closed;
+    const reach = t < 0.5 ? t * 9 * Rp : Infinity;
+    ctx.strokeStyle = `rgba(20, 12, 8, ${a})`;
+    ctx.lineCap = 'round';
+    strokeBinned(ctx, b.pieces, (p) => p.d > front && p.d < reach, () => 1.1 * px, 0, 0);
+  }
+  if (front > 0) {
+    paintGold(ctx, b.pieces, (p) => p.d < front);
+    const goldEnd = T_GOLD + b.maxDist / (GOLD_SPEED * Rp);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    const lead = 0.16 * Rp;                                // molten at the leading edge, cooling behind it
+    for (const [lo, hi, alpha] of [[0, 0.3, 0.85], [0.3, 0.65, 0.5], [0.65, 1, 0.22]]) {
+      ctx.strokeStyle = `rgba(255, 236, 170, ${alpha})`;
+      strokeBinned(ctx, b.pieces, (p) => { const k = (front - p.d) / lead; return k >= lo && k < hi; }, (w) => w * 1.25, 0, 0);
+    }
+    const cure = 1 - Kit.clamp((t - goldEnd) / T_CURE, 0, 1);
+    if (t > T_GOLD + 0.2 && cure > 0) {
+      ctx.strokeStyle = `rgba(255, 226, 150, ${0.16 * cure})`;
+      strokeBinned(ctx, b.pieces, (p) => p.d < front - lead, (w) => w * 1.1, 0, 0);
+    }
+    ctx.restore();
+  }
+  if (t < 0.3) {                                           // the blow itself
+    const a = 1 - t / 0.3, r = (0.04 + 0.3 * t) * Rp;
+    const g = ctx.createRadialGradient(b.cx, b.cy, 0, b.cx, b.cy, r);
+    g.addColorStop(0, `rgba(255, 255, 255, ${0.9 * a})`); g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(b.cx, b.cy, r, 0, TAU); ctx.fill();
+  }
+}
+
+addEventListener('pointerdown', (e) => {
+  const k = S.w / innerWidth, x = e.clientX * k - W / 2, y = e.clientY * k - H / 2;
+  if (Math.hypot(x, y) < 0.97 * Rp && (phase === 'rest' || phase === 'finale')) {
+    if (phase === 'finale') { phase = 'rest'; pt = 0; }
+    pending = { x, y };
+  }
+});
+
+layout();
+makePlate();
+S.onResize = resize;
+Kit.caption({
+  title: 'Kintsugi',
+  premise: 'A plate that is never allowed to stay mended. Each break cuts across every earlier repair, ' +
+           'and gold runs into the new cracks — until it is more seam than plate.',
+  keys: 'click the plate: strike it there',
+});
+Kit.run({ step, draw });
+</script>
+</body>
+</html>

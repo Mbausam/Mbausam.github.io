@@ -1,0 +1,1319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Midnight Zone</title>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+'use strict';
+/*
+  MIDNIGHT ZONE
+
+  Premise: two kilometres down there is no light but what the animals make, and here
+  that light is slow, slower than the animals, each colour at its own speed. A flash
+  does not light the water. It leaves as three thin shells, blue fastest and red
+  slowest, and you can watch them go. Nothing is seen except where a shell is passing
+  over it, so every animal is seen in slices, three times: blue, then green, then red.
+
+  What follows from that:
+    - Lanternfish talk in flashes. A flash that reaches one may be answered, so the
+      answers are born out on the ring of the flash that asked. Most dart off after
+      flashing.
+    - Dragonfish hunt by swimming to a flash. They arrive at where the prey was.
+    - A lanternfish that sees a flash may swim part of the way toward where it was
+      made. Honest flashes never come twice from one place, so nobody arrives. The
+      anglerfish does not move, and its lure says what the lanternfish say, again and
+      again from the same spot, so they come to it a little at a time. In slow light
+      the one that keeps still and lies is the one that eats.
+    - Now and then a sperm whale goes by behind everything, seen only where shells
+      cross it.
+  Fast swimming stirs up sparks (that much is real: disturbed plankton glows), which is
+  the only way to follow a hunter between flashes. Each flash also leaves a small ring
+  where it was made, for a few seconds: the place the hunters are heading for.
+
+  How it is drawn:
+    - the water is a slab and a shell is a sphere, so on the picture a flash starts as a
+      ball and hollows into a ring once it is bigger than the slab is deep. That soft
+      glow is drawn small (Kit.pace picks how small) and summed in a half-float picture
+    - marine snow: points with a real depth, lit by their true distance from each shell
+    - the animals are black and are lit the same way, pixel by pixel, as shells pass
+
+  click    a flash of your own (the hunters come to that too)
+  A        sound: you listen from the middle. Each shell is a note when it gets there,
+           blue first and highest, red last and two octaves down.
+  ?reveal  lights every animal evenly, to check their shapes.
+
+  The numbers in TALK were tuned by running the block marked <sim> with no picture for
+  hours of sea: about two flashes a second, with spells of quiet and bursts of talk.
+*/
+
+const S = Kit.stage({ gl: true, maxDpr: 1.5 });
+const gl = S.gl;
+const view = { get ax() { return S.w / S.h; } };          // half the width of the picture, in half-heights
+const hooks = { flash() {}, snap() {}, eaten() {} };       // what the picture and the sound do when something happens below
+
+/* <sim> : everything the animals do. Nothing in here draws, so it can be run by itself to tune the rates. */
+const TAU = Math.PI * 2;
+const C = [0.42, 0.60, 0.86];     // speed of red, green and blue light (half-screens a second)
+const ZD = 0.55;                  // the water in view is a slab this deep either side of the middle
+const RMAX = 1.5;                 // a shell is spent by the time it is this big
+const LIFE = RMAX / C[0];         // so this is how long a flash lasts
+const MAXF = 28;                  // most flashes there can be in the water at once
+const NPREY = 56, NHUNT = 3, NSPINE = 22;                // room for 56 lanternfish; how many there are goes by how wide the view is
+const ANGLER = NPREY + NHUNT, IDS = ANGLER + 1;          // who is who: prey 0..55, hunters 56..58, the anglerfish 59
+const crowd = () => Kit.clamp(Math.round(22.5 * view.ax), 10, NPREY);      // 40 of them in a 16:9 window: always the same number to a patch of sea
+const HUNTER_LEN = 0.62, HUNTER_W = 0.05, SEG = HUNTER_LEN / (NSPINE - 1);
+const STRIKE = 0.7;               // a hunter's speed when it goes for a flash
+const MOUTH = 0.045;              // how near its head something must be to be eaten
+const WAKE = 0.13;                // how near a charging hunter is felt in the water (not seen: felt)
+const APART = 0.17;               // the room lanternfish like between one another
+const ANG = 0.2;                  // the anglerfish: about half its height
+const LURE = [1.02, 0.56], GULLET = [0.50, 0.10];                    // its lure and the inside of its mouth (in those units, facing right)
+const GULP = 0.085;               // anything this near the lure is taken
+
+// How the lanternfish talk.
+const TALK = {
+  alone: 0.029,     // chance per second that one flashes unasked, once it has rested
+  answer: 0.085,    // chance that it answers a flash it sees
+  see: 0.75,        // how far off it can still see a flash of ordinary strength
+  rest: [4, 9],     // seconds before it will flash again
+  come: 0.14,       // chance that it swims toward a flash it sees,
+  part: 0.5,        // ... this much of the way there,
+  near: 0.07,       // ... and never nearer than this
+  flee: 0.75,       // chance that it darts off after flashing. So an honest flash seldom comes twice from one place,
+};                  // and nobody is drawn all the way to one. The anglerfish's always comes from the same place.
+
+// how much of a flash is left once its shell has grown to radius d
+const fall = (d) => (d >= RMAX ? 0 : Math.exp(-d / 0.9) / (1 + (d / 0.24) * (d / 0.24)) * (1 - Kit.smooth(1.2, RMAX, d)));
+
+let simT = 0, mood = 1;
+const moodAt = [Kit.range(0, TAU), Kit.range(0, TAU)];
+const flashes = [];               // every flash whose light is still out there, oldest first
+const prey = [], hunters = [];
+const tally = { alone: 0, answer: 0, lure: 0, last: 0, click: 0, strikes: 0, caught: 0, gulped: 0 };
+
+function flash(x, y, z, s, by, deg, kind) {
+  if (flashes.length >= MAXF) flashes.shift();
+  const f = { x, y, z, t0: simT, s, by, deg, kind, shy: kind === 'lure', told: new Uint8Array(IDS) };
+  if (by >= 0) f.told[by] = 1;                             // nobody is startled by their own flash
+  flashes.push(f);
+  tally[kind]++;
+  hooks.flash(f);
+  return f;
+}
+
+function turnTo(o, wx, wy, wz, rate) {
+  o.hx += (wx - o.hx) * rate; o.hy += (wy - o.hy) * rate; o.hz += (wz - o.hz) * rate;
+  const n = Math.hypot(o.hx, o.hy, o.hz) || 1;
+  o.hx /= n; o.hy /= n; o.hz /= n;
+}
+// where an animal wants to go, bent back toward the water in view when it nears an edge
+const want = { x: 0, y: 0, z: 0 };
+function steer(o, x, y, z, margin) {
+  const bx = view.ax;
+  let wx = o.wx, wy = o.wy, wz = o.wz;
+  if (x > bx - margin) wx -= 1.6 * (x - bx + margin) / margin; else if (x < margin - bx) wx += 1.6 * (margin - bx - x) / margin;
+  if (y > 0.95 - margin) wy -= 1.6 * (y - 0.95 + margin) / margin; else if (y < margin - 0.95) wy += 1.6 * (margin - 0.95 - y) / margin;
+  if (Math.abs(z) > ZD - 0.12) wz -= 1.6 * Math.sign(z) * (Math.abs(z) - ZD + 0.12) / 0.12;
+  const n = Math.hypot(wx, wy, wz) || 1;
+  want.x = wx / n; want.y = wy / n; want.z = wz / n;
+}
+
+/* ---- lanternfish ---- */
+function newPrey(i, fromOutside) {
+  const bx = view.ax, p = prey[i] || (prey[i] = { id: i });
+  const a = Kit.range(0, TAU);
+  p.hx = Math.cos(a); p.hy = 0.5 * Math.sin(a); p.hz = Kit.range(-0.25, 0.25);
+  p.x = Kit.range(-bx, bx) * 0.95; p.y = Kit.range(-0.9, 0.9);
+  if (fromOutside) {                                       // it drifts in from beyond the picture
+    if (Kit.rand() < 0.8) { p.x = (Kit.rand() < 0.5 ? -1 : 1) * (bx + 0.14); p.hx = -Math.sign(p.x); }
+    else { p.y = (Kit.rand() < 0.5 ? -1 : 1) * 1.14; p.hy = -Math.sign(p.y); }
+  }
+  p.z = Kit.range(-ZD, ZD) * 0.85;
+  turnTo(p, p.hx, p.hy, p.hz, 1);
+  p.wx = p.hx; p.wy = p.hy; p.wz = p.hz;
+  p.cruise = p.speed = Kit.range(0.035, 0.06);
+  p.mode = 'wander'; p.until = simT + Kit.range(1, 5); p.since = 0;
+  p.tx = p.ty = p.tz = 0;
+  p.answerAt = -1; p.ready = simT + Kit.range(0, TALK.rest[1]);
+  p.deg = Kit.irange(0, 4); p.len = Kit.range(0.085, 0.125); p.beat = Kit.range(0, TAU);
+  p.glow = 0; p.roll = p.hx < 0 ? -1 : 1; p.alive = true; p.back = 0;
+  for (const f of flashes) f.told[i] = 1;                  // it was not here for the flashes already on their way
+  return p;
+}
+function preyFlash(p, kind) {
+  flash(p.x, p.y, p.z, Kit.range(0.75, 1.25), p.id, p.deg, kind);
+  p.ready = simT + Kit.range(TALK.rest[0], TALK.rest[1]);
+  p.glow = 1;
+  if (Kit.rand() < TALK.flee) {                            // most do not wait to see who comes
+    const a = Kit.range(0, TAU);
+    p.wx = Math.cos(a); p.wy = 0.7 * Math.sin(a); p.wz = Kit.range(-0.4, 0.4);
+    p.mode = 'dash'; p.since = simT; p.until = simT + Kit.range(0.7, 1.1);
+  }
+}
+function stepPrey(p, dt) {
+  if (p.answerAt >= 0 && simT >= p.answerAt) { p.answerAt = -1; preyFlash(p, 'answer'); }
+  else if (simT >= p.ready && p.mode !== 'dash' && Kit.rand() < TALK.alone * mood * dt) preyFlash(p, 'alone');
+
+  let fast = p.cruise, quick = 2.2;
+  if (p.mode === 'dash') {
+    fast = p.cruise + 0.6 * Math.exp(-(simT - p.since) / 0.4); quick = 9;
+    if (simT >= p.until) { p.mode = 'wander'; p.until = simT + Kit.range(1, 4); }
+  } else if (p.mode === 'approach') {
+    const dx = p.tx - p.x, dy = p.ty - p.y, dz = p.tz - p.z, d = Math.hypot(dx, dy, dz);
+    if (d < 0.02 || simT >= p.until) { p.mode = 'wander'; p.until = simT + Kit.range(0.5, 2); }
+    else { p.wx = dx / d; p.wy = dy / d; p.wz = dz / d; fast = 0.15; quick = 3.5; }
+  } else if (simT >= p.until) {
+    const a = Kit.range(0, TAU);
+    p.wx = Math.cos(a); p.wy = 0.55 * Math.sin(a); p.wz = Kit.range(-0.3, 0.3);
+    p.until = simT + Kit.range(2, 6);
+  }
+  steer(p, p.x, p.y, p.z, 0.14);
+  const ex = p.x - angler.x, ey = p.y - angler.y, ed = Math.hypot(ex, ey), room = 0.8 * ANG;     // it cannot swim through the anglerfish
+  if (ed < room) { want.x += 2.5 * (1 - ed / room) * ex / (ed || 1); want.y += 2.5 * (1 - ed / room) * ey / (ed || 1); }
+  for (const o of prey) {                                  // and it keeps a little water between itself and the others
+    if (o === p || !o.alive) continue;
+    const dx = p.x - o.x, dy = p.y - o.y, dz = p.z - o.z, dd = dx * dx + dy * dy + dz * dz;
+    if (dd < APART * APART && dd > 1e-9) { const d = Math.sqrt(dd), k = 1.4 * (1 - d / APART) / d; want.x += dx * k; want.y += dy * k; want.z += dz * k; }
+  }
+  turnTo(p, want.x, want.y, want.z, Math.min(1, quick * dt));
+  p.speed += (fast - p.speed) * Math.min(1, 7 * dt);
+  p.x += p.hx * p.speed * dt; p.y += p.hy * p.speed * dt;
+  p.z = Kit.clamp(p.z + p.hz * p.speed * dt, 0.02 - ZD, ZD - 0.02);
+  p.beat += dt * (5 + 60 * p.speed);
+  p.glow *= Math.exp(-dt / 0.12);
+  p.roll += ((p.hx < 0 ? -1 : 1) - p.roll) * Math.min(1, 6 * dt);
+}
+
+/* ---- dragonfish ---- */
+function newHunter(i) {
+  const bx = view.ax, a = Kit.range(0, TAU);
+  const h = { id: NPREY + i, spine: [], hx: Math.cos(a), hy: 0.45 * Math.sin(a), hz: 0, wx: 0, wy: 0, wz: 0,
+    speed: 0.06, mode: 'cruise', until: 0, turnAt: 0, ready: Kit.range(1, 6), tx: 0, ty: 0, tz: 0,
+    jaw: 0.32, snap: -9, swim: Kit.range(0, TAU), roll: 1 };
+  turnTo(h, h.hx, h.hy, h.hz, 1);
+  h.wx = h.hx; h.wy = h.hy; h.wz = h.hz; h.roll = h.hx < 0 ? -1 : 1;
+  const x = Kit.range(-bx, bx) * 0.8, y = Kit.range(-0.75, 0.75), z = Kit.range(-0.3, 0.3);
+  for (let j = 0; j < NSPINE; j++) h.spine.push({ x: x - h.hx * SEG * j, y: y - h.hy * SEG * j, z: z - h.hz * SEG * j });
+  return h;
+}
+function stepHunter(h, dt) {
+  const head = h.spine[0];
+  let fast = 0.06, quick = 1.3, wx, wy, wz;
+  if (h.mode === 'strike') {
+    const dx = h.tx - head.x, dy = h.ty - head.y, dz = h.tz - head.z, d = Math.hypot(dx, dy, dz);
+    if (d < 0.03 || simT >= h.until) {                     // there. It snaps, usually on nothing: the light it followed was old
+      h.mode = 'rest'; h.until = simT + Kit.range(2.5, 5); h.snap = simT;
+      hooks.snap(h);
+    } else { h.wx = dx / d; h.wy = dy / d; h.wz = dz / d; fast = STRIKE; quick = 8; }
+  }
+  if (h.mode === 'rest') {
+    fast = 0.03;
+    if (simT >= h.until) { h.mode = 'cruise'; h.ready = simT + Kit.range(1.5, 5); h.turnAt = 0; }
+  }
+  if (h.mode === 'strike') { wx = h.wx; wy = h.wy; wz = h.wz; }
+  else {
+    if (simT >= h.turnAt) {
+      const a = Kit.range(0, TAU);
+      h.wx = Math.cos(a); h.wy = 0.45 * Math.sin(a); h.wz = Kit.range(-0.25, 0.25);
+      h.turnAt = simT + Kit.range(3, 8);
+    }
+    steer(h, head.x, head.y, head.z, 0.3);
+    wx = want.x; wy = want.y; wz = want.z;
+    const ex = head.x - angler.x, ey = head.y - angler.y, ed = Math.hypot(ex, ey);     // it gives the anglerfish room
+    if (ed < 0.5) { wx += 1.5 * (0.5 - ed) / 0.5 * ex / (ed || 1); wy += 1.5 * (0.5 - ed) / 0.5 * ey / (ed || 1); }
+  }
+  turnTo(h, wx, wy, wz, Math.min(1, quick * dt));
+  h.speed += (fast - h.speed) * Math.min(1, (fast > h.speed ? 9 : 2.5) * dt);
+  head.x += h.hx * h.speed * dt; head.y += h.hy * h.speed * dt;
+  head.z = Kit.clamp(head.z + h.hz * h.speed * dt, 0.03 - ZD, ZD - 0.03);
+  for (let j = 1; j < NSPINE; j++) {                       // the rest of it follows where the head has been
+    const a = h.spine[j - 1], b = h.spine[j];
+    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, d = Math.hypot(dx, dy, dz) || 1e-6;
+    b.x = a.x + dx / d * SEG; b.y = a.y + dy / d * SEG; b.z = a.z + dz / d * SEG;
+  }
+  const open = h.mode === 'strike' ? 1 : simT - h.snap < 0.6 ? 0 : 0.32;      // jaws wide on the way in, shut hard at the end, slack the rest of the time
+  h.jaw += (open - h.jaw) * Math.min(1, (open ? 6 : 22) * dt);
+  if (h.mode === 'strike' || simT - h.snap < 0.12) {       // anything its mouth meets on the way is eaten;
+    for (const p of prey) {                                // anything that feels it coming in time gets out of the way
+      if (!p.alive) continue;
+      const dx = p.x - head.x, dy = p.y - head.y, dz = p.z - head.z, d = Math.hypot(dx, dy, dz);
+      if (d < MOUTH) eat(p, h);
+      else if (d < WAKE && p.mode !== 'dash' && Kit.rand() < 12 * dt) {
+        p.wx = dx / d; p.wy = dy / d; p.wz = dz / d;
+        p.mode = 'dash'; p.since = simT; p.until = simT + Kit.range(0.6, 0.9);
+      }
+    }
+  }
+  h.swim += dt * (2.2 + 24 * h.speed);
+  h.roll += ((h.hx < 0 ? -1 : 1) - h.roll) * Math.min(1, 4 * dt);
+}
+function eat(p, by) {
+  p.alive = false; p.back = simT + Kit.range(3, 9);
+  const f = flash(p.x, p.y, p.z, 0.8, -1, p.deg, 'last');  // its last flash
+  if (by === angler) { f.shy = true; tally.gulped++; } else tally.caught++;
+  hooks.eaten(p, by);
+}
+
+/* ---- the anglerfish: it never swims ---- */
+const angler = { side: Kit.rand() < 0.5 ? -1 : 1, fy: Kit.range(-0.42, 0.05), x: 0, y: 0, z: Kit.range(-0.15, 0.15), face: 1,
+  jaw: 0.1, glow: 0, lunge: 0, next: 2.95, ready: 0, answerAt: -1, gulpAt: -9, deg: Kit.irange(0, 4) };      // (its first flash is timed to be what the page opens on)
+function anglerAt() {                                      // it only keeps its place when the window changes shape
+  angler.x = angler.side * 0.56 * view.ax; angler.y = angler.fy; angler.face = -angler.side;
+}
+const lureAt = () => [angler.x + angler.face * (LURE[0] * ANG + angler.lunge), angler.y + LURE[1] * ANG, angler.z + 0.03];
+function lureFlash() {
+  const [x, y, z] = lureAt();
+  flash(x, y, z, Kit.range(0.75, 1.25), ANGLER, angler.deg, 'lure');       // exactly what a lanternfish says
+  angler.next = simT + Kit.range(5, 9); angler.ready = simT + Kit.range(3, 5); angler.glow = 1;
+}
+function stepAngler(dt) {
+  anglerAt();
+  if (angler.answerAt >= 0 && simT >= angler.answerAt) { angler.answerAt = -1; lureFlash(); }
+  else if (simT >= angler.next) lureFlash();
+  const [lx, ly, lz] = lureAt();
+  for (const p of prey) {
+    if (p.alive && Math.hypot(p.x - lx, p.y - ly, p.z - lz) < GULP) {
+      p.x = angler.x + angler.face * GULLET[0] * ANG; p.y = angler.y + GULLET[1] * ANG; p.z = angler.z + 0.04;     // one lunge and it is inside
+      eat(p, angler);
+      angler.gulpAt = simT; angler.next = Math.max(angler.next, simT + Kit.range(3.5, 6));
+    }
+  }
+  const g = simT - angler.gulpAt;                          // a gulp: the jaw drops at once and closes slowly
+  const open = g < 0.08 ? 1 : 0.10 + 0.05 * Math.sin(simT * 0.9);
+  angler.jaw += (open - angler.jaw) * Math.min(1, (g < 0.08 ? 40 : 4.5) * dt);
+  angler.lunge = 0.05 * Math.min(1, g / 0.05) * Math.exp(-Math.max(0, g - 0.05) / 0.25);
+  angler.glow *= Math.exp(-dt / 0.14);
+}
+
+/* ---- the whale ---- */
+const whale = { on: false, next: Kit.range(6, 9), x: 0, y: 0, z: -0.34, dir: 1, speed: 0.2, beat: 0 };
+function stepWhale(dt) {
+  const bx = view.ax;
+  if (!whale.on) {
+    if (simT < whale.next) return;
+    whale.on = true; whale.dir = Kit.rand() < 0.5 ? -1 : 1;
+    whale.x = -whale.dir * (bx + 1.25); whale.y = Kit.range(-0.3, 0.42); whale.speed = Kit.range(0.17, 0.23);
+    whale.next = simT + Kit.range(70, 110);
+  }
+  whale.x += whale.dir * whale.speed * dt;
+  whale.y += 0.012 * Math.sin(simT * 0.23) * dt;
+  whale.beat += dt * 1.1;
+  if (whale.dir * whale.x > bx + 1.3) whale.on = false;
+}
+
+/* ---- light arriving: what each animal does when a shell reaches it ---- */
+function arrivals() {
+  const sight = fall(TALK.see), far = fall(1.1);
+  const [lx, ly, lz] = lureAt();
+  for (const f of flashes) {
+    const reach = C[2] * (simT - f.t0), told = f.told;     // blue is fastest, so it is the blue shell that brings the news
+    for (const p of prey) {
+      if (told[p.id] || !p.alive) continue;
+      const d = Math.hypot(p.x - f.x, p.y - f.y, p.z - f.z);
+      if (d > reach) continue;
+      told[p.id] = 1;
+      if (f.s * fall(d) < sight || p.mode === 'dash') continue;          // too faint to notice, or too busy leaving
+      if (d > TALK.near && Kit.rand() < TALK.come) {                     // it comes closer, part of the way
+        const k = Math.max(1 - TALK.part, TALK.near / d);
+        p.mode = 'approach'; p.until = simT + Kit.range(2.5, 5);
+        p.tx = f.x + (p.x - f.x) * k; p.ty = f.y + (p.y - f.y) * k; p.tz = f.z + (p.z - f.z) * k;
+      }
+      if (simT >= p.ready && p.answerAt < 0 && Kit.rand() < TALK.answer) p.answerAt = simT + Kit.range(0.15, 0.5);
+    }
+    for (const h of hunters) {
+      if (told[h.id]) continue;
+      const head = h.spine[0], d = Math.hypot(head.x - f.x, head.y - f.y, head.z - f.z);
+      if (d > reach) continue;
+      told[h.id] = 1;
+      if (h.mode !== 'cruise' || simT < h.ready || f.shy || d < 0.1 || f.s * fall(d) < far) continue;
+      if (Math.hypot(f.x - angler.x, f.y - angler.y) < 0.34) continue;            // nor does it hunt in the anglerfish's water
+      h.mode = 'strike'; h.tx = f.x; h.ty = f.y; h.tz = f.z;          // it goes to where the flash was made
+      h.until = simT + d / STRIKE + 0.6;
+      tally.strikes++;
+    }
+    if (!told[ANGLER] && Math.hypot(lx - f.x, ly - f.y, lz - f.z) <= reach) {
+      told[ANGLER] = 1;
+      if (f.s * fall(Math.hypot(lx - f.x, ly - f.y, lz - f.z)) >= sight && simT >= angler.ready && angler.answerAt < 0 && Kit.rand() < 0.4) {
+        angler.answerAt = simT + Kit.range(0.15, 0.5);     // the lure joins the conversation
+      }
+    }
+  }
+}
+
+function advance(dt) {
+  simT += dt;
+  mood = 1 + 0.55 * Math.sin(0.21 * simT + moodAt[0]) + 0.3 * Math.sin(0.083 * simT + moodAt[1]);    // talkative spells and quiet ones
+  while (flashes.length && simT - flashes[0].t0 > LIFE) flashes.shift();
+  arrivals();
+  let missing = crowd();
+  for (const p of prey) if (p.alive) missing--;
+  for (const p of prey) {
+    if (p.alive && missing < 0 && Math.abs(p.x) > view.ax + 0.12) { p.alive = false; missing++; }      // the window got narrower: those left outside it swim off
+    if (p.alive) stepPrey(p, dt);
+    else if (missing > 0 && simT >= p.back) { newPrey(p.id, true); missing--; }       // another drifts in to take the place of one eaten
+  }
+  for (const h of hunters) stepHunter(h, dt);
+  stepAngler(dt);
+  stepWhale(dt);
+}
+
+anglerAt();
+for (let i = 0; i < NPREY; i++) newPrey(i, false).alive = i < crowd();
+for (let i = 0; i < NHUNT; i++) hunters.push(newHunter(i));
+/* </sim> */
+
+/* ================= the picture ================= */
+const FLASH = 0.045;       // how long a flash lasts; times the speed of a colour, that is how thick its shell is
+const GAIN = 15;           // how brightly a shell lights what it passes over
+const GLOWGAIN = 13;       // and the water itself
+let REVEAL = Kit.query.has('reveal') ? Kit.num('reveal', 0.3) : 0;      // a plain even light on every animal, for checking their shapes
+const F = (x) => (Number.isInteger(x) ? x + '.0' : String(x));           // a number as GLSL wants it written
+
+// The glow of many flashes has to be added up. Eight bits cannot hold that sum without banding in the dark,
+// so the light picture is half-float where the graphics card allows (nearly everywhere); otherwise the brightest wins.
+let floatOK = !Kit.query.has('bytes') && !!gl.getExtension('EXT_color_buffer_float');      // ?bytes forces the fallback, to check it
+if (floatOK) {
+  const tex = gl.createTexture(), fbo = gl.createFramebuffer();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 4, 4, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  floatOK = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(fbo); gl.deleteTexture(tex);
+}
+
+const TINT = `const mat3 TINT = mat3(1.10, 0.20, 0.07,   0.13, 1.00, 0.42,   0.10, 0.50, 1.10);   // the colour each of the three shells is shown in
+`;
+const SPEEDS = `const vec3 CL = vec3(${C.map(F).join(', ')});       // speed of the red, green and blue shells
+const vec3 WL = CL * ${F(FLASH)};                    // a flash lasts as long in every colour, so the slower colours make thinner shells
+`;
+// shared by everything a shell can pass over
+const SHELLS = `#define MAXF ${MAXF}
+uniform int  u_nf;            // flashes whose light is still out there
+uniform vec4 u_fl[MAXF];      // each one: where it was made (x, y, depth) and how long ago,
+uniform vec3 u_fk[MAXF];      // how strong its red, green and blue shells are by now,
+uniform vec2 u_fr[MAXF];      // and how far out its shells reach, and how near in their light still lingers
+${SPEEDS}${TINT}
+// How much red, green and blue light is passing through a point of the water right now. A shell has a sharp front and
+// fades away behind it; "crisp" shortens that fade (1 for the true one).
+vec3 shells(vec3 P, float crisp) {
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < u_nf; i++) {
+    vec4 f = u_fl[i];
+    float d = distance(P, f.xyz);
+    if (d > u_fr[i].x || d < u_fr[i].y) continue;        // beyond all its shells, or long since passed by them: much the usual case
+    vec3 x = (CL * f.w - d) / WL;                        // how far behind each front the point is, in shell thicknesses
+    sum += u_fk[i] * smoothstep(-0.35, 0.0, x) * exp(-max(x, 0.0) * crisp);
+  }
+  return sum;
+}
+vec3 seen(vec3 light) { return 1.0 - exp(-(TINT * light) * ${F(GAIN)}); }
+`;
+const NOISE = `float hash(float n) { return fract(sin(n * 91.345) * 47453.5453); }
+float hash2(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+`;
+
+/* ---- the glow of one shell in the water, drawn into the small light picture ---- */
+// One ring of picture per shell, three to a flash: each hugs its own shell, and writes only its own colour.
+const RING_V = `
+layout(location = 0) in vec3 a;        // a direction, and 0 for the inner rim or 1 for the outer
+layout(location = 1) in vec4 i_f;      // the flash: x, y, depth, and which of its shells this is (0 red, 1 green, 2 blue)
+layout(location = 2) in vec3 i_s;      // the shell: its radius, its thickness, how strong it is by now
+layout(location = 3) in vec2 i_r;      // the ring of the picture it can touch: inner and outer radius
+uniform vec2 u_asp;
+out vec2 v_rel;
+flat out vec4 v_s;                     // radius, radius x thickness, brightness at the rim x that, depth of the flash
+flat out vec4 v_c;                     // which colour it writes, and 3 / thickness
+void main() {
+  v_rel = a.xy * mix(i_r.x, i_r.y, a.z);
+  float rw = i_s.x * i_s.y;
+  v_s = vec4(i_s.x, rw, i_s.z * rw * sqrt(rw) * ${F(GLOWGAIN)}, i_f.z);
+  v_c = vec4(vec3(equal(vec3(i_f.w), vec3(0.0, 1.0, 2.0))), 3.0 / i_s.y);
+  gl_Position = vec4((i_f.xy + v_rel) * u_asp, 0.0, 1.0);
+}`;
+const RING_F = `
+in vec2 v_rel;
+flat in vec4 v_s;
+flat in vec4 v_c;
+out vec4 frag;
+const float ZD = ${F(ZD)};
+void main() {
+  // Looking straight through the slab at a spherical shell: the line of sight crosses it twice, at depths zf + h and zf - h.
+  // It passes through more shell near the rim (the bright limb), and a crossing only counts while it is inside the water.
+  // (The true brightness goes as 1/h; it is drawn here as 1/h^2, more contrast than is true, so that the rims read as rings.)
+  float r2 = dot(v_rel, v_rel), R = v_s.x, zf = v_s.w, h2 = R * R - r2;
+  float path = v_s.z / (max(h2, v_s.y) + 1e-7);
+  float h = sqrt(max(h2, 0.0));
+  float inside = clamp((ZD - abs(zf + h)) * 14.0 + 0.5, 0.0, 1.0) + clamp((ZD - abs(zf - h)) * 14.0 + 0.5, 0.0, 1.0);
+  float glow = path * inside * clamp((R - sqrt(r2)) * v_c.w + 1.0, 0.0, 1.0);
+  if (glow < 0.004) discard;             // too faint to show: not written at all (it is the writing that costs, on a small graphics card)
+  frag = vec4(v_c.rgb * ${floatOK ? '' : 'sqrt'}(glow), 1.0);
+}`;
+
+/* ---- dark water, and that glow laid over it at full size ---- */
+const TRI_V = `
+layout(location = 0) in vec2 a;
+void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
+const SHOW_F = `
+uniform vec2  u_res;
+uniform float u_soften;      // how much to soften the light picture (more, the smaller it was drawn)
+uniform sampler2D u_light;
+out vec4 frag;
+${TINT}
+float grain(vec2 f) {
+  uvec2 q = uvec2(f);
+  uint h = q.x * 1597334677u ^ q.y * 3812015801u;
+  h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+  return float(h) / 4294967295.0;
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / u_res;
+  vec3 e;
+  if (u_soften < 0.02) e = texture(u_light, uv).rgb;                // it was drawn at full size: there is nothing to soften
+  else {
+    vec2 t = u_soften / vec2(textureSize(u_light, 0));
+    e = 0.25 * (texture(u_light, uv + vec2(t.x, 0.33 * t.y)).rgb + texture(u_light, uv + vec2(-0.33 * t.x, t.y)).rgb +
+                texture(u_light, uv - vec2(t.x, 0.33 * t.y)).rgb + texture(u_light, uv + vec2(0.33 * t.x, -t.y)).rgb);
+  }
+  ${floatOK ? '' : 'e *= e;'}
+  vec3 col = mix(vec3(0.0035, 0.0065, 0.012), vec3(0.007, 0.013, 0.025), uv.y);     // nearly black, a shade less so toward the surface
+  col += 1.0 - exp(-(TINT * e));
+  vec2 q = uv * 2.0 - 1.0;
+  col *= 1.0 - 0.16 * dot(q, q);
+  col += (grain(gl_FragCoord.xy) - 0.5) * 0.011;
+  frag = vec4(col, 1.0);
+}`;
+
+/* ---- marine snow ---- */
+const SNOW_V = `
+${SHELLS}
+layout(location = 0) in vec3 a_at;      // where this fleck is: x, y and depth
+layout(location = 1) in vec4 a_look;    // its size, how well it shines, a phase, how fast it sinks
+uniform vec2  u_asp;
+uniform float u_time, u_px, u_bare;
+out vec3 v_col;
+void main() {
+  vec3 P = a_at;
+  P.y = mod(P.y - u_time * a_look.w + 1.1, 2.2) - 1.1;                  // it sinks, and comes round again
+  P.x += 0.014 * sin(u_time * 0.27 + a_look.z * 6.2832);
+  vec3 s = (shells(P, 1.0) + u_bare * 0.03) * a_look.y;
+  if (max(s.x, max(s.y, s.z)) < 0.004) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 1.0; return; }    // unlit: not drawn at all
+  v_col = seen(s);
+  gl_Position = vec4(P.xy * u_asp, 0.0, 1.0);
+  gl_PointSize = max(a_look.x * u_px * (1.0 + 0.45 * P.z / ${F(ZD)}), 1.2);
+}`;
+const DOT_F = `
+in vec3 v_col;
+out vec4 frag;
+void main() {
+  frag = vec4(v_col * smoothstep(0.5, 0.15, length(gl_PointCoord - 0.5)), 1.0);
+}`;
+
+/* ---- a lanternfish ---- */
+const FISH_V = `
+layout(location = 0) in vec2 a;         // corner of its little rectangle
+layout(location = 1) in vec4 i_at;      // x, y, depth, and which way it points in the picture
+layout(location = 2) in vec4 i_look;    // length, tail beat, how much its own lights are glowing, how much it is turned toward or away from us
+layout(location = 3) in float i_roll;   // 1 or -1: which way up it is drawn, so that its back stays uppermost
+uniform vec2 u_asp;
+out vec2 v_q;
+out vec3 v_w;
+flat out vec4 v_look;
+void main() {
+  float c = cos(i_at.w), s = sin(i_at.w);
+  vec2 q = a * vec2(0.56, 0.30);                                   // in body lengths, nose toward +x, back toward +y
+  vec2 l = vec2(q.x * i_look.w, q.y * i_roll) * i_look.x;
+  vec2 w = i_at.xy + vec2(c * l.x - s * l.y, s * l.x + c * l.y);
+  v_q = q; v_w = vec3(w, i_at.z); v_look = i_look;
+  gl_Position = vec4(w * u_asp, 0.0, 1.0);
+}`;
+const FISH_F = `
+${SHELLS}
+in vec2 v_q;
+in vec3 v_w;
+flat in vec4 v_look;
+uniform float u_bare;
+out vec4 frag;
+void main() {
+  vec2 q = v_q;
+  float px = fwidth(v_q.y);
+  float beat = v_look.y;
+  float rear = smoothstep(0.05, -0.5, q.x);
+  q.y -= 0.035 * sin(beat) * rear * rear;                          // the back end rides up and down a little as it swims
+
+  // body: blunt head, deepest behind it, tapering to a narrow tail stock
+  float t = (0.5 - q.x) / 0.80;                                    // 0 at the nose, 1 where the tail fin begins
+  float hb = mix(0.160, 0.042, smoothstep(0.22, 1.0, t)) * sqrt(clamp(t / 0.20, 0.0, 1.0));
+  float yy = q.y + 0.012;
+  float body = smoothstep(px, -px, abs(yy) - hb) * step(0.0, t) * step(t, 1.0);
+  // tail fin: forked. It swings toward us and away, so it is seen now long, now short
+  float f = (-0.30 - q.x) / (0.20 * (0.72 + 0.28 * cos(beat)));
+  float fin = step(0.0, f) * step(f, 1.0) * smoothstep(px, -px, abs(q.y) - (0.045 + 0.19 * f)) * smoothstep(-px, px, abs(q.y) - 0.17 * max(f - 0.45, 0.0));
+  // and a small fin on the back
+  float df = (q.x + 0.04) / 0.20;
+  fin = max(fin, step(0.0, df) * step(df, 1.0) * smoothstep(px, -px, yy - hb - 0.075 * df * (1.0 - df) * 4.0 * (0.4 + 0.6 * df)) * step(0.0, yy));
+  float cover = max(body, fin);
+  if (cover < 0.01) discard;
+
+  float yv = clamp(yy / max(hb, 1e-3), -1.0, 1.0);                 // -1 at the belly, 1 along the back
+  vec3 alb = vec3(0.86, 0.93, 1.0) * mix(0.82, 0.15, smoothstep(-0.25, 0.75, yv)) * (0.88 + 0.12 * sin(q.x * 60.0));   // silver flank, dark back
+  alb = mix(vec3(0.50, 0.60, 0.68) * (0.72 + 0.28 * sin(q.y * 90.0)), alb, body);                                       // fins: thin and rayed
+  vec2 e = q - vec2(0.365, 0.030);                                  // a big eye
+  float de = length(e);
+  alb = mix(alb, vec3(1.0), smoothstep(0.066 + px, 0.066 - px, de));
+  alb = mix(alb, vec3(0.02), smoothstep(0.036 + px, 0.036 - px, de));
+  alb = mix(alb, vec3(1.0), smoothstep(0.015 + px, 0.015 - px, length(e - vec2(0.013, 0.015))));
+  float gx = (q.x + 0.27) / 0.088;                                  // light organs: a row of six along the belly
+  float organs = (gx > -0.5 && gx < 5.5) ? smoothstep(0.026 + px, 0.026 - px, length(vec2((fract(gx + 0.5) - 0.5) * 0.088, yy + 0.62 * hb))) * body : 0.0;
+  alb = mix(alb, vec3(1.0), organs);
+
+  float z = v_w.z + v_look.x * 0.10 * sqrt(max(1.0 - yv * yv, 0.0)) * body;       // its flank bulges toward us
+  vec3 col = alb * seen(shells(vec3(v_w.xy, z), 1.0) + u_bare);
+  col += organs * v_look.z * vec3(0.65, 0.90, 1.0) * 1.5;           // its own lights, in the moment it flashes
+  frag = vec4(col * cover, 1.0);
+}`;
+
+/* ---- a dragonfish: a ribbon laid along its spine ---- */
+const EEL_V = `
+layout(location = 0) in vec3 a_at;
+layout(location = 1) in vec3 a_uv;       // along it (0 at the nose, 1 at the tail), across it, and how far the jaw is open
+uniform vec2 u_asp;
+out vec3 v_w;
+out vec3 v_uv;
+void main() { v_w = a_at; v_uv = a_uv; gl_Position = vec4(a_at.xy * u_asp, 0.0, 1.0); }`;
+const EEL_F = `
+${SHELLS}
+in vec3 v_w;
+in vec3 v_uv;
+uniform float u_bare;
+out vec4 frag;
+const float LW = ${F(HUNTER_LEN / HUNTER_W)};       // its length, in half-widths of the ribbon's middle
+const float XH = 1.9, YU = -0.10;                    // where the jaw hinges, and the line of the mouth
+float hash(float n) { return fract(sin(n * 91.345) * 47453.5453); }
+// a row of needles standing on a jaw: s counts teeth along it, up is the height above its edge
+float needles(float s, float up, float longest, float seed, float px) {
+  float len = longest * (0.5 + 0.5 * hash(floor(s) + seed)), h = up / len;
+  return step(0.0, up) * step(h, 1.0) * smoothstep(px, -px, abs(fract(s) - 0.5) * 0.25 - 0.055 * (1.0 - h));
+}
+void main() {
+  float X = v_uv.x * LW, Y = v_uv.y, px = fwidth(v_uv.y);
+  float bulge = (X - 1.0) / 0.75;                      // a big head on a thin neck
+  float hb = mix(0.60, 0.11, smoothstep(1.0, LW - 0.4, X)) * sqrt(clamp(X, 0.0, 1.0)) * (1.0 + 0.24 * exp(-bulge * bulge));
+  float skin = 0.0, fin = 0.0, fang = 0.0;
+  if (X < XH) {
+    // the head: a skull above the line of the mouth, and a lower jaw that swings down from the hinge
+    float th = v_uv.z * 0.62, c = cos(th), s = sin(th);
+    vec2 d = vec2(XH - X, Y - YU);
+    float along = d.x * c - d.y * s, perp = d.x * s + d.y * c;
+    float thick = mix(0.52, 0.20, clamp(along / XH, 0.0, 1.0)) * sqrt(clamp((XH - along) / 0.7, 0.0, 1.0));
+    float upper = smoothstep(-px, px, Y - YU) * smoothstep(px, -px, Y - hb);
+    float lower = smoothstep(px, -px, perp) * smoothstep(-px, px, perp + thick) * step(0.0, along);
+    skin = max(upper, lower);
+    // needle teeth: upper ones hang, lower ones stand, the front ones longest, and they cross when the mouth is shut
+    fang = max(needles(X / 0.25, YU - Y, 0.26 * (1.0 + 1.1 * smoothstep(0.7, 0.2, X)), 5.0, px) * step(0.12, X) * step(X, XH - 0.35),
+               needles(along / 0.25 + 0.5, perp, 0.24 * (1.0 + 1.1 * smoothstep(XH - 0.7, XH - 0.25, along)), 9.0, px) * step(0.3, along) * step(along, XH - 0.12));
+  } else {
+    skin = smoothstep(px, -px, abs(Y) - hb);
+    float fa = (X - (LW - 3.3)) / 2.3;                              // back fin and belly fin, set far back
+    if (fa > 0.0 && fa < 1.0) fin = smoothstep(px, -px, abs(Y) - hb - 0.42 * sin(3.1416 * fa) * (0.6 + 0.4 * fa));
+    float ta = (X - (LW - 0.75)) / 0.75;                            // a small forked tail
+    if (ta > 0.0) fin = max(fin, smoothstep(px, -px, abs(Y) - 0.10 - 0.42 * ta) * smoothstep(-px, px, abs(Y) - 0.5 * max(ta - 0.45, 0.0)));
+  }
+  float cover = max(max(skin, fin), fang);
+  if (cover < 0.01) discard;
+
+  float yv = clamp(Y / max(hb, 0.05), -1.0, 1.0);
+  vec3 alb = vec3(0.95, 0.80, 0.62) * (0.16 + 0.07 * sin(X * 7.0 + Y * 5.0)) * (1.0 - 0.3 * yv);     // dark bronze, a little paler underneath
+  alb = mix(vec3(0.30, 0.36, 0.42) * (0.6 + 0.4 * sin(X * 34.0)), alb, skin);                        // fins: thin and rayed
+  if (X > 2.4 && X < LW - 1.0) {                                    // light organs: two rows of pearls along the flank
+    float r1 = length(vec2((fract(X / 0.55) - 0.5) * 0.55, Y + 0.40 * hb));
+    float r2 = length(vec2((fract(X / 0.55 + 0.5) - 0.5) * 0.55, Y + 0.74 * hb));
+    alb = mix(alb, vec3(0.9, 1.0, 1.0), max(smoothstep(0.10 + px, 0.10 - px, r1), smoothstep(0.07 + px, 0.07 - px, r2)) * skin);
+  }
+  vec2 e = vec2(X - 0.92, Y - 0.30);                                // the eye
+  alb = mix(alb, vec3(1.0), smoothstep(0.20 + px, 0.20 - px, length(e)));
+  alb = mix(alb, vec3(0.02), smoothstep(0.12 + px, 0.12 - px, length(e)));
+  alb = mix(alb, vec3(1.0), smoothstep(0.045 + px, 0.045 - px, length(e - vec2(0.04, 0.05))));
+  alb = mix(alb, vec3(1.0, 0.98, 0.92), fang);
+
+  float z = v_w.z + ${F(HUNTER_W)} * 0.9 * sqrt(max(1.0 - yv * yv, 0.0)) * skin;
+  frag = vec4(alb * seen(shells(vec3(v_w.xy, z), 1.0) + u_bare) * cover, 1.0);
+}`;
+
+/* ---- the two big ones are each one rectangle, with the animal worked out inside it ---- */
+const BIG_V = `
+layout(location = 0) in vec2 a;
+uniform vec4  u_box;     // the part of its own space it can touch: left, bottom, right, top
+uniform vec4  u_at;      // where its middle is (x, y, depth) and which way it faces (1 or -1)
+uniform float u_size;
+uniform vec2  u_asp;
+out vec2 v_q;
+out vec2 v_w;
+void main() {
+  v_q = mix(u_box.xy, u_box.zw, a * 0.5 + 0.5);
+  v_w = u_at.xy + vec2(v_q.x * u_at.w, v_q.y) * u_size;
+  gl_Position = vec4(v_w * u_asp, 0.0, 1.0);
+}`;
+const HINGE = [0.02, -0.14], PHI_UP = 0.70;        // the anglerfish's jaw: where it hinges, and the angle of the upper lip
+const ANGLER_F = `
+${SHELLS}${NOISE}
+in vec2 v_q;
+in vec2 v_w;
+uniform vec4  u_at;
+uniform float u_size, u_jaw, u_glow, u_bare;
+out vec4 frag;
+// a row of needle teeth standing on the edge of a jaw: "along" runs down the jaw, "up" is the height above its edge
+float teeth(float along, float up, float from, float to, float longest, float seed, float px) {
+  if (along < from || along > to || up < 0.0) return 0.0;
+  float s = (along - from) / 0.064, id = floor(s);
+  float len = longest * (0.30 + 0.70 * hash(id + seed));
+  float lat = abs(fract(s) - 0.5) * 0.064;
+  return smoothstep(px, -px, lat - 0.025 * (1.0 - up / len)) * step(up, len);
+}
+void main() {
+  vec2 q = v_q;
+  float px = fwidth(v_q.y);
+
+  // the body: a globe that is nearly all head, a short tail stock, a ragged tail fin
+  vec2 b = (q - vec2(-0.12, 0.0)) / vec2(0.86, 0.70);
+  float bb = dot(b, b);
+  float globe = (sqrt(bb) - 1.0) * 0.70;
+  float tt = clamp((-0.62 - q.x) / 0.60, 0.0, 1.0);
+  float stock = max(abs(q.y - 0.03) - mix(0.40, 0.07, sqrt(tt)), max(q.x + 0.62, -1.22 - q.x));
+  float ft = (-1.18 - q.x) / 0.34;
+  float fin = max(abs(q.y - 0.03) - (0.06 + 0.23 * ft + 0.018 * sin(q.y * 46.0)), max(-ft, ft - 1.0) * 0.34);
+  float flesh = min(globe, stock);
+
+  // the mouth: a wedge cut out of the front, hinged behind the eye. The lower jaw swings down to open it
+  vec2 m = q - vec2(${F(HINGE[0])}, ${F(HINGE[1])});
+  float rho = length(m), phi = atan(m.y, m.x);
+  float lo = -0.05 - 0.62 * u_jaw;
+  float du = rho * sin(${F(PHI_UP)} - phi), dl = rho * sin(phi - lo);        // depth below the upper lip, height above the lower
+  float au = rho * cos(${F(PHI_UP)} - phi), al = rho * cos(phi - lo);        // and how far along each jaw
+  float gape = min(du, dl);                                                  // positive between the jaws
+  float thick = 0.25 * sqrt(max(1.0 - al * al / 0.74, 0.0)) + 0.02;
+  float bar = max(max(dl, -dl - thick), max(-al, al - 0.88));                // the lower jaw itself, with a round chin
+  float skinD = min(min(max(flesh, min(gape, rho - 0.06)), bar), fin);
+  float skin = smoothstep(px, -px, skinD);
+  float tooth = gape > -0.01 ? max(teeth(au, du, 0.20, 0.74, 0.30, 3.0, px), teeth(al, dl, 0.22, 0.84, 0.36, 11.0, px)) : 0.0;
+
+  // the rod: out of the forehead, up and over, to the lure hanging in front of the mouth
+  const vec2 A0 = vec2(0.12, 0.66), A1 = vec2(0.62, 1.42), A2 = vec2(${F(LURE[0])}, ${F(LURE[1])});
+  float rod = 1e3;
+  vec2 was = A0;
+  for (int i = 1; i <= 10; i++) {
+    float t = float(i) / 10.0;
+    vec2 now = mix(mix(A0, A1, t), mix(A1, A2, t), t);
+    vec2 e = now - was, d = q - was;
+    rod = min(rod, length(d - e * clamp(dot(d, e) / dot(e, e), 0.0, 1.0)));
+    was = now;
+  }
+  float rodM = smoothstep(0.016 + px, 0.016 - px, rod);
+  float bulb = length(q - A2);
+  float lureM = smoothstep(0.075 + px, 0.075 - px, bulb);
+  float halo = u_glow * pow(smoothstep(0.24, 0.0, bulb), 2.0);
+
+  float cover = max(max(skin, tooth), max(rodM, lureM));
+  if (cover < 0.01 && halo < 0.004) discard;
+
+  // skin: dark and warty, lips a little paler, one small pale eye
+  float bump = noise(q * 7.0) * 0.6 + noise(q * 19.0) * 0.4;
+  vec3 alb = vec3(0.95, 0.78, 0.62) * (0.10 + 0.20 * bump);
+  vec2 g = q * 8.0, gi = floor(g);
+  float wart = smoothstep(0.03, -0.03, length(fract(g) - 0.5 - (vec2(hash2(gi), hash2(gi + 7.7)) - 0.5) * 0.6) - 0.07 - 0.17 * hash2(gi + 3.3)) * step(0.4, hash2(gi + 1.9));
+  alb = mix(alb, vec3(0.58, 0.52, 0.45), wart * 0.85);
+  alb += vec3(0.30, 0.26, 0.22) * smoothstep(0.045, 0.0, -skinD);                                      // paler along its outline
+  alb = mix(alb, vec3(0.62, 0.52, 0.42), smoothstep(0.045, 0.0, abs(gape)) * step(gape, 0.0));
+  alb *= 1.0 - 0.45 * smoothstep(0.0, 1.0, ft) * (0.5 + 0.5 * sin(q.y * 60.0)) * step(0.0, ft);       // rays in the tail fin
+  vec2 e = q - vec2(0.20, 0.40);
+  alb = mix(alb, vec3(0.95, 1.0, 0.95), smoothstep(0.062 + px, 0.062 - px, length(e)));
+  alb = mix(alb, vec3(0.02), smoothstep(0.034 + px, 0.034 - px, length(e)));
+  alb = mix(alb, vec3(1.0), smoothstep(0.014 + px, 0.014 - px, length(e - vec2(0.012, 0.014))));
+  alb = mix(alb, vec3(0.34, 0.30, 0.26), rodM * (1.0 - skin));
+  alb = mix(alb, vec3(0.92, 0.97, 1.0), lureM);
+  alb = mix(alb, vec3(1.0, 0.97, 0.88), tooth);
+
+  float z = u_at.z + u_size * (0.55 * sqrt(max(1.0 - bb, 0.0)) * step(globe, 0.0) + 0.20 * tooth);
+  vec3 col = alb * seen(shells(vec3(v_w, z), 1.0) + u_bare) * cover;
+  col += vec3(0.62, 0.90, 1.0) * halo * 1.5;                                 // the lure itself, in the moment it flashes
+  frag = vec4(col, 1.0);
+}`;
+const WBOX = [-1.26, -0.44, 1.22, 0.40];          // the part of its own space the whale can touch: left, bottom, right, top
+// The whale never changes (only its tail moves), so its skin is painted once into a picture: how pale it is, how far
+// its side bulges toward us, and where it is at all. Each frame then only has to look that up and light it.
+const WHALE_SKIN_F = `
+${NOISE}
+uniform vec2 u_res;
+out vec4 frag;           // r: how pale the skin is.  g: how far its side bulges toward us.  b: how much this is outline.  a: whether it is there at all
+float top(float x) {                 // the line of its back: a long flat-topped head, a hump, knuckles down to the tail
+  float y = mix(0.262, 0.300, smoothstep(0.95, 0.15, x));
+  y -= 0.255 * smoothstep(0.15, -1.06, x);
+  float h = max(1.0 - 40.0 * (x + 0.36) * (x + 0.36), 0.0); y += 0.036 * h * h;
+  h = max(1.0 - 200.0 * (x + 0.60) * (x + 0.60), 0.0); y += 0.012 * h * h;
+  h = max(1.0 - 200.0 * (x + 0.74) * (x + 0.74), 0.0); y += 0.009 * h * h;
+  return y;
+}
+float bottom(float x) {              // the line of its belly: the head rides higher than the body behind it
+  float y = mix(-0.185, -0.275, smoothstep(0.80, 0.25, x));
+  return y + 0.262 * smoothstep(0.10, -1.06, x);
+}
+void main() {
+  const vec4 BOX = vec4(${WBOX.map(F).join(', ')});
+  vec2 q = mix(BOX.xy, BOX.zw, gl_FragCoord.xy / u_res);
+  float px = (BOX.w - BOX.y) / u_res.y;
+
+  float yt = top(q.x), yb = bottom(q.x);
+  if (q.x > 0.94) {                                                          // the front of the head is blunt, nearly square
+    float c = (q.x - 0.94) / 0.26, cap = pow(max(1.0 - c * c, 0.0), 0.30);
+    yt = 0.045 + (yt - 0.045) * cap; yb = 0.045 + (yb - 0.045) * cap;
+  }
+  float hh = 0.5 * (yt - yb), yc = 0.5 * (yt + yb);
+  float yv = clamp((q.y - yc) / max(hh, 1e-3), -1.0, 1.0);
+  float body = (q.x > -1.06 && q.x < 1.2) ? smoothstep(px, -px, abs(q.y - yc) - hh) : 0.0;
+
+  float fx = (-1.02 - q.x) / 0.21;                                           // flukes, turned a little toward us so that they show:
+  float ay = abs(q.y - 0.02);                                                // leading edges swept back, trailing edge hollow with a notch
+  float flukes = fx > 0.0 ? smoothstep(px, -px, ay - (0.03 + 0.165 * pow(fx, 1.2))) * smoothstep(px, -px, (fx - 0.60 - 0.40 * pow(min(ay / 0.19, 1.0), 1.4)) * 0.21) : 0.0;
+
+  float jx = (q.x - 0.34) / 0.70;                                            // the lower jaw: a narrow rod hinged under the head, hanging a little open
+  float jaw = (jx > 0.0 && jx < 1.0) ? smoothstep(px, -px, abs(q.y - (yb - 0.020 - 0.045 * jx * jx)) - 0.014 * (1.0 - 0.5 * jx)) : 0.0;
+
+  const vec2 AX = vec2(-0.45, -0.893);                                       // a paddle of a flipper, hanging down and back
+  vec2 fl = q - (vec2(0.30, -0.19) + AX * 0.10);
+  float flipper = smoothstep(px, -px, (length(vec2(dot(fl, AX) / 0.125, dot(fl, vec2(-AX.y, AX.x)) / 0.050)) - 1.0) * 0.05);
+
+  // skin: grey, corrugated behind the head; scars on the head; white about the mouth
+  float tone = 0.50 + 0.08 * noise(q * 6.0);
+  float wrinkled = smoothstep(0.45, 0.15, q.x) * smoothstep(-1.04, -0.80, q.x) * body;
+  tone *= 1.0 - 0.50 * wrinkled * (0.5 + 0.5 * sin(q.y * 105.0 + 2.5 * sin(q.x * 6.0) + 3.0 * noise(q * 9.0)));
+  float rim = body * max(smoothstep(0.80, 1.0, abs(yv)), smoothstep(1.13, 1.19, q.x));         // its outline: the line of the back, the belly, the blunt front
+  tone += 0.34 * rim;                                                                          // paler there: where a shell crosses the edge, the edge shows
+  float head = smoothstep(0.25, 0.55, q.x) * body;
+  tone += 0.30 * head * smoothstep(0.035, 0.0, abs(noise(q * vec2(4.0, 15.0) + 3.1) - 0.5)) * smoothstep(0.35, 0.75, noise(q * 3.0 + 11.0));   // scratches
+  vec2 g = q * 11.0, gi = floor(g);                                          // rings left by the suckers of squid
+  float rings = smoothstep(0.035, 0.0, abs(length(fract(g) - 0.5 - (vec2(hash2(gi), hash2(gi + 7.7)) - 0.5) * 0.4) - 0.16 - 0.12 * hash2(gi + 3.3)));
+  tone += 0.26 * head * rings * step(0.72, hash2(gi + 1.9));
+  tone = mix(tone, 0.92, smoothstep(0.05, 0.0, q.y - yb) * smoothstep(0.30, 0.50, q.x) * body);        // pale lips
+  tone = mix(tone, 0.90, jaw * (1.0 - body));
+  tone = mix(tone, 0.34 + 0.08 * sin(dot(fl, AX) * 90.0), flipper * (1.0 - body));
+  tone = mix(tone, 0.52 + 0.08 * noise(q * 6.0), flukes * (1.0 - body));
+  vec2 e = q - vec2(0.43, -0.085);                                           // a small eye, low and far back
+  tone = mix(tone, 0.10, smoothstep(0.030, 0.012, length(e)) * body);
+  tone = mix(tone, 1.00, smoothstep(0.010 + px, 0.010 - px, length(e - vec2(0.003, 0.004))) * body);
+
+  // a barrel of a body: its side curves toward us
+  rim = max(rim, (1.0 - body) * max(max(0.7 * flukes, jaw), 0.5 * flipper));
+  frag = vec4(tone, sqrt(max(1.0 - yv * yv, 0.0)) * body, rim, max(max(body, flukes), max(jaw, flipper)));
+}`;
+const WHALE_F = `
+${SHELLS}
+in vec2 v_q;
+in vec2 v_w;
+uniform vec4  u_at;
+uniform float u_beat, u_bare;
+uniform sampler2D u_skin;
+out vec4 frag;
+void main() {
+  const vec4 BOX = vec4(${WBOX.map(F).join(', ')});
+  vec2 q = v_q;
+  float rear = smoothstep(-0.30, -1.25, q.x);
+  q.y -= 0.11 * rear * rear * sin(u_beat - 1.3 * rear);                      // the tail rises and falls
+  vec4 skin = texture(u_skin, (q - BOX.xy) / (BOX.zw - BOX.xy));
+  if (skin.a < 0.01) discard;
+  // Something this big and this smooth would light up in great patches wherever a shell lay flat against it.
+  // So on its flanks the shells are drawn crisper than they are, as lines; along its outline they linger, so that
+  // each shell crossing it leaves a stretch of the edge drawn. Lines and an outline say "whale" where blots would not.
+  frag = vec4(vec3(0.80, 0.90, 1.0) * skin.r * skin.a * seen(shells(vec3(v_w, u_at.z + 0.17 * skin.g), mix(3.0, 0.7, skin.b)) + u_bare), 1.0);
+}`;
+
+/* ---- sparks stirred up by anything swimming fast, and the small rings left where flashes were made ---- */
+const SPARK_V = `
+layout(location = 0) in vec4 a_p;       // where it began and how it drifts
+layout(location = 1) in vec4 a_t;       // when it was made, how long it lasts, how bright, and a number of its own
+uniform vec2  u_asp;
+uniform float u_time, u_px;
+out vec3 v_col;
+void main() {
+  float age = u_time - a_t.x, f = age / a_t.y;
+  if (f < 0.0 || f >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 1.0; return; }
+  vec2 p = a_p.xy + a_p.zw * age * (1.0 - 0.5 * f);
+  float twinkle = 0.62 + 0.38 * sin(a_t.w * 40.0 + age * (9.0 + 12.0 * a_t.w));
+  v_col = vec3(0.50, 0.92, 1.0) * a_t.z * (1.0 - f) * (1.0 - f) * twinkle * smoothstep(0.0, 0.05, f);
+  gl_Position = vec4(p * u_asp, 0.0, 1.0);
+  gl_PointSize = max((1.7 + 1.5 * a_t.z) * u_px, 1.3);
+}`;
+const MARK_V = `
+layout(location = 0) in vec4 a_m;       // x, y, when it was made, and 1 if it is the ear rather than a flash
+uniform vec2  u_asp;
+uniform float u_time, u_px;
+out vec2 v_m;
+void main() {
+  float age = u_time - a_m.z;
+  v_m = vec2(a_m.w > 0.5 ? 0.5 : 0.34 * smoothstep(0.15, 0.7, age) * pow(clamp(1.0 - age / 4.2, 0.0, 1.0), 1.4), a_m.w);
+  gl_Position = vec4(a_m.xy * u_asp, 0.0, 1.0);
+  gl_PointSize = (a_m.w > 0.5 ? 30.0 : 19.0) * u_px;
+}`;
+const MARK_F = `
+in vec2 v_m;
+out vec4 frag;
+void main() {
+  float big = step(0.5, v_m.y);
+  float d = length(gl_PointCoord - 0.5) * mix(19.0, 30.0, big);
+  float ring = smoothstep(1.2, 0.0, abs(d - mix(6.5, 12.0, big)));
+  frag = vec4(vec3(0.62, 0.72, 0.85) * v_m.x * max(ring, 0.8 * smoothstep(1.7, 0.4, d)), 1.0);
+}`;
+
+function program(vertSrc, fragSrc) {
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vertSrc], [gl.FRAGMENT_SHADER, fragSrc]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, '#version 300 es\nprecision highp float;\nprecision highp int;\n' + src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(prog, sh);
+  }
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  const where = {};
+  return { use() { gl.useProgram(prog); }, at: (n) => (n in where ? where[n] : (where[n] = gl.getUniformLocation(prog, n))) };
+}
+const ringPass = program(RING_V, RING_F), showPass = program(TRI_V, SHOW_F), snowPass = program(SNOW_V, DOT_F);
+const fishPass = program(FISH_V, FISH_F), eelPass = program(EEL_V, EEL_F);
+const anglerPass = program(BIG_V, ANGLER_F), whalePass = program(BIG_V, WHALE_F), whaleSkinPass = program(TRI_V, WHALE_SKIN_F);
+const sparkPass = program(SPARK_V, DOT_F), markPass = program(MARK_V, MARK_F);
+
+/* ---- shapes ---- */
+function shape(data, usage) {          // a buffer of numbers, left bound
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, data, usage || gl.STATIC_DRAW);
+  return b;
+}
+function reads(slot, size, stride, offset, perInstance) {      // attribute <slot> reads <size> numbers from the bound buffer
+  gl.enableVertexAttribArray(slot);
+  gl.vertexAttribPointer(slot, size, gl.FLOAT, false, stride * 4, offset * 4);
+  if (perInstance) gl.vertexAttribDivisor(slot, 1);
+}
+const lay = () => { const v = gl.createVertexArray(); gl.bindVertexArray(v); return v; };
+
+const triShape = lay();
+shape(new Float32Array([-1, -1, 3, -1, -1, 3])); reads(0, 2, 2, 0);
+
+const RSEG = 64, RIM = 1 / Math.cos(Math.PI / RSEG);          // the glow of a shell is drawn as a ring of 64 slices
+const ringData = new Float32Array((RSEG + 1) * 6);
+for (let i = 0; i <= RSEG; i++) {
+  const a = i / RSEG * TAU;
+  ringData.set([Math.cos(a), Math.sin(a), 0, Math.cos(a), Math.sin(a), 1], i * 6);
+}
+const RI = new Float32Array(MAXF * 3 * 9);
+const ringShape = lay();
+shape(ringData); reads(0, 3, 3, 0);
+const ringEach = shape(RI, gl.DYNAMIC_DRAW); reads(1, 4, 9, 0, true); reads(2, 3, 9, 4, true); reads(3, 2, 9, 7, true);
+
+// marine snow: its own random numbers, so that the animals' story does not depend on how many flecks there are
+const SNOW = Kit.embed ? 14000 : 36000;
+let ds = (Kit.seed ^ 0x9e3779b9) | 1;
+const dust = () => { ds ^= ds << 13; ds ^= ds >>> 17; ds ^= ds << 5; return (ds >>> 0) / 4294967296; };
+const snowData = new Float32Array(SNOW * 7);
+for (let i = 0; i < SNOW; i++) {
+  const bright = dust();
+  snowData.set([(dust() * 2 - 1) * 2.45, (dust() * 2 - 1) * 1.1, (dust() * 2 - 1) * ZD,
+    1.6 + 2.0 * dust() * dust(), 0.25 + 0.75 * bright * bright, dust(), 0.004 + 0.014 * dust()], i * 7);
+}
+const snowShape = lay();
+shape(snowData); reads(0, 3, 7, 0); reads(1, 4, 7, 3);
+
+const PI_ = new Float32Array(NPREY * 9);
+const fishShape = lay();
+shape(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])); reads(0, 2, 2, 0);
+const fishEach = shape(PI_, gl.DYNAMIC_DRAW); reads(1, 4, 9, 0, true); reads(2, 4, 9, 4, true); reads(3, 1, 9, 8, true);
+
+const EV = new Float32Array(NHUNT * NSPINE * 12);
+const eelShape = lay();
+const eelData = shape(EV, gl.DYNAMIC_DRAW); reads(0, 3, 6, 0); reads(1, 3, 6, 3);
+
+const bigShape = lay();
+shape(new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])); reads(0, 2, 2, 0);
+
+const NSPARK = 1600;
+const SP = new Float32Array(NSPARK * 8).fill(-99);
+const sparkShape = lay();
+const sparkData = shape(SP, gl.DYNAMIC_DRAW); reads(0, 4, 8, 0); reads(1, 4, 8, 4);
+let sparkAt = 0, sparkDirty = true;
+function spark(x, y, vx, vy, life, bright) {
+  const o = sparkAt * 8;
+  sparkAt = (sparkAt + 1) % NSPARK;
+  SP[o] = x; SP[o + 1] = y; SP[o + 2] = vx; SP[o + 3] = vy; SP[o + 4] = simT; SP[o + 5] = life; SP[o + 6] = bright; SP[o + 7] = Math.random();
+  sparkDirty = true;
+}
+const some = (n) => Math.floor(n) + (Math.random() < n % 1 ? 1 : 0);
+const jit = (r) => (Math.random() * 2 - 1) * r;
+// Disturbed water sparkles: hardly at all behind something cruising, a bright streak behind something in a hurry.
+function stir(dt) {
+  for (const p of prey) {
+    if (!p.alive || p.speed < 0.09) continue;
+    for (let i = some(230 * Math.pow(p.speed - 0.09, 1.5) * dt); i > 0; i--) {
+      spark(p.x + jit(0.012), p.y + jit(0.012), -0.12 * p.hx * p.speed + jit(0.01), -0.12 * p.hy * p.speed + jit(0.01), 0.5 + 0.8 * Math.random(), 0.45 + 0.5 * Math.random());
+    }
+  }
+  for (const h of hunters) {
+    if (h.speed < 0.045) continue;
+    for (let i = some(420 * Math.pow(h.speed - 0.045, 1.5) * dt); i > 0; i--) {
+      const u = Math.random(), at = h.spine[Math.floor(u * u * (NSPINE - 1))];
+      spark(at.x + jit(0.018), at.y + jit(0.018), -0.1 * h.hx * h.speed + jit(0.015), -0.1 * h.hy * h.speed + jit(0.015), 0.5 + 0.9 * Math.random(), 0.5 + 0.5 * Math.random());
+    }
+  }
+}
+function burst(x, y, n, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * TAU, v = speed * (0.2 + 0.8 * Math.random());
+    spark(x + jit(0.01), y + jit(0.01), Math.cos(a) * v, Math.sin(a) * v, 0.35 + 0.6 * Math.random(), 0.7 + 0.3 * Math.random());
+  }
+}
+hooks.snap = (h) => burst(h.spine[0].x, h.spine[0].y, 26, 0.22);       // jaws shutting on nothing
+hooks.eaten = (p, by) => burst(p.x, p.y, by === angler ? 30 : 20, 0.3);
+
+const marks = [];                       // where each flash was made
+const MK = new Float32Array(72 * 4);
+const markShape = lay();
+const markData = shape(MK, gl.DYNAMIC_DRAW); reads(0, 4, 4, 0);
+
+/* ---- the small light picture ---- */
+const light = (() => {
+  const tex = gl.createTexture(), fbo = gl.createFramebuffer();
+  let w = 0, h = 0;
+  return {
+    get w() { return w; },
+    get h() { return h; },
+    begin(nw, nh) {                     // start drawing into it; it is left on texture unit 0 for the pass that shows it
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      const fresh = nw !== w || nh !== h;
+      if (fresh) {
+        w = nw; h = nh;
+        if (floatOK) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+        else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      if (fresh) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.viewport(0, 0, w, h);
+    },
+    end() { gl.bindFramebuffer(gl.FRAMEBUFFER, null); },
+  };
+})();
+const pacer = Kit.pace({ start: 0.5, embed: 0.8 });       // a thumbnail is small already: drawn any smaller, the rims of the rings are lost
+showPass.use();
+gl.uniform1i(showPass.at('u_light'), 0);
+const whaleSkin = Kit.target(gl);       // the whale's skin, painted once (and again if the window changes size); kept on texture unit 1
+whalePass.use();
+gl.uniform1i(whalePass.at('u_skin'), 1);
+
+/* ---- which flashes matter to what ---- */
+const FL = new Float32Array(MAXF * 4), FK = new Float32Array(MAXF * 3), FR = new Float32Array(MAXF * 2);     // all of them
+const NL = new Float32Array(MAXF * 4), NK = new Float32Array(MAXF * 3), NR = new Float32Array(MAXF * 2);     // only those touching one big animal
+const TAIL = 8;                         // a shell's light is taken to have gone this many thicknesses behind its front
+let rings = 0;                          // how many shells are still out there: each gets a ring of glow
+function gather() {
+  let n = 0;
+  rings = 0;
+  for (const f of flashes) {
+    const age = simT - f.t0, deep = ZD + Math.abs(f.z) + 0.08;
+    let far = 0, near = 9;
+    for (let k = 0; k < 3; k++) {
+      const R = C[k] * age, thick = C[k] * FLASH, s = f.s * fall(R);
+      FK[n * 3 + k] = s;
+      if (s <= 0) continue;
+      far = Math.max(far, R + 0.36 * thick); near = Math.min(near, R - TAIL * thick);
+      const inner = R > deep ? Math.sqrt(R * R - deep * deep) : 0;                 // inside this, both crossings have left the water
+      RI.set([f.x, f.y, f.z, k, R, thick, s, inner * 0.97, (R + 0.4 * thick + 0.004) * RIM], rings++ * 9);
+    }
+    if (!far) continue;
+    FL[n * 4] = f.x; FL[n * 4 + 1] = f.y; FL[n * 4 + 2] = f.z; FL[n * 4 + 3] = age;
+    FR[n * 2] = far; FR[n * 2 + 1] = near;
+    n++;
+  }
+  return n;
+}
+// The big animals cover a lot of picture, so each is only told about the shells that are on it right now.
+function touching(x0, y0, z0, x1, y1, z1, most, tail) {
+  let n = 0;
+  for (const f of flashes) {
+    const age = simT - f.t0;
+    const lo = Math.hypot(Math.max(x0 - f.x, 0, f.x - x1), Math.max(y0 - f.y, 0, f.y - y1), Math.max(z0 - f.z, 0, f.z - z1));
+    const hi = Math.hypot(Math.max(f.x - x0, x1 - f.x), Math.max(f.y - y0, y1 - f.y), Math.max(f.z - z0, z1 - f.z));
+    let far = 0, near = 9;
+    for (let k = 0; k < 3; k++) {
+      const R = C[k] * age, thick = C[k] * FLASH, s = f.s * fall(R);
+      const on = s > 0.0004 && R + 0.36 * thick > lo && R - tail * thick < hi;
+      NK[n * 3 + k] = on ? s : 0;
+      if (on) { far = Math.max(far, R + 0.36 * thick); near = Math.min(near, R - tail * thick); }
+    }
+    if (!far) continue;
+    NL[n * 4] = f.x; NL[n * 4 + 1] = f.y; NL[n * 4 + 2] = f.z; NL[n * 4 + 3] = age;
+    NR[n * 2] = far; NR[n * 2 + 1] = near;
+    if (++n >= most) break;
+  }
+  return n;
+}
+function shine(pass, n, where, strength, band) {
+  gl.uniform1i(pass.at('u_nf'), n);
+  if (n) {
+    gl.uniform4fv(pass.at('u_fl[0]'), where.subarray(0, n * 4));
+    gl.uniform3fv(pass.at('u_fk[0]'), strength.subarray(0, n * 3));
+    gl.uniform2fv(pass.at('u_fr[0]'), band.subarray(0, n * 2));
+  }
+  gl.uniform1f(pass.at('u_bare'), REVEAL);
+}
+
+/* ---- sound: each shell is a note when it reaches the ear ---- */
+const EAR = [0, 0, 0];
+const SCALE = [0, 3, 5, 7, 10];           // five notes that cannot clash; each animal keeps one of them
+// Builds the instrument on any audio context and returns chime(flash, when): three soft notes, one as each shell arrives.
+function instrument(ac, out) {
+  const tone = ac.createBiquadFilter();
+  tone.type = 'lowpass'; tone.frequency.value = 3600; tone.Q.value = 0.3;
+  const room = Kit.reverb(ac, 3.2), wet = ac.createGain(), dry = ac.createGain();
+  wet.gain.value = 0.38; dry.gain.value = 0.8;
+  tone.connect(dry); dry.connect(out);
+  tone.connect(room); room.connect(wet); wet.connect(out);
+  const wave = ac.createPeriodicWave(new Float32Array([0, 0, 0, 0]), new Float32Array([0, 1, 0.16, 0.04]));
+  const ends = [];                        // when each note already promised will have died away
+  const rate = Kit.num('speed', 1);
+  return (f, when) => {
+    const d = Math.hypot(f.x - EAR[0], f.y - EAR[1], f.z - EAR[2]), loud = f.s * fall(d);
+    if (loud < 0.002) return 0;           // its light never gets as far as the ear
+    let made = 0;
+    for (let k = 2; k >= 0; k--) {        // blue arrives first and is the highest; red comes last, two octaves down
+      const at = when + d / C[k] / rate + 0.02, lasts = [0.95, 0.7, 0.5][k];
+      for (let i = ends.length - 1; i >= 0; i--) if (ends[i] < when) ends.splice(i, 1);
+      if (ends.filter((e) => e > at).length >= 24) continue;                 // enough is sounding already
+      const osc = ac.createOscillator(), env = ac.createGain();
+      osc.setPeriodicWave(wave);
+      osc.frequency.value = 220 * Math.pow(2, SCALE[f.deg % 5] / 12) * (1 << k);
+      const peak = 0.26 * Math.pow(loud, 0.33) * [1.0, 0.8, 0.62][k];
+      env.gain.setValueAtTime(0, at);
+      env.gain.linearRampToValueAtTime(peak, at + 0.008);
+      env.gain.setTargetAtTime(0, at + 0.008, lasts / 4);
+      osc.connect(env);
+      if (ac.createStereoPanner) {
+        const pan = ac.createStereoPanner();
+        pan.pan.value = Kit.clamp(f.x / view.ax, -1, 1) * 0.8;
+        env.connect(pan); pan.connect(tone);
+      } else env.connect(tone);
+      osc.start(at); osc.stop(at + 0.008 + lasts * 1.6);
+      ends.push(at + lasts);
+      made++;
+    }
+    return made;
+  };
+}
+let chime = null, audio = null;
+Kit.sound((ac, out) => { chime = instrument(ac, out); audio = ac; });
+hooks.flash = (f) => {
+  marks.push({ x: f.x, y: f.y, at: simT });
+  if (marks.length > 70) marks.shift();
+  if (chime && Kit.sounding) chime(f, audio.currentTime);
+};
+
+/* ---- your own flash ---- */
+let clicks = 0;
+addEventListener('pointerdown', (e) => {
+  const x = (e.clientX - innerWidth / 2) / (innerHeight / 2), y = -(e.clientY - innerHeight / 2) / (innerHeight / 2);
+  flash(x, y, 0, 1.5, -1, clicks++ % 5, 'click');
+});
+
+Kit.caption({
+  title: 'Midnight Zone',
+  premise: 'Two kilometres down, light is slower than the animals. A flash spreads as a shell you can watch, ' +
+           'blue edge first and red last, and everything else is seen only where a shell is passing over it. ' +
+           'The hunters swim to the flash, which is where the prey was.',
+  keys: 'click: flash  ·  A: sound',
+  shy: true,
+});
+
+// the sea has been going on for a while before anyone looks (?t=SECONDS: for longer)
+for (let i = Math.round((3.3 + Math.min(Math.max(Kit.num('t', 0), 0), 1800)) * 60); i > 0; i--) advance(1 / 60);
+
+function step(dt) {
+  const n = Math.max(1, Math.ceil(dt * 60));
+  for (let i = 0; i < n; i++) { advance(dt / n); stir(dt / n); }
+}
+function draw(t, real) {
+  pacer.tick(real);
+  const ax = S.w / S.h, px = Kit.clamp(S.h / 1080, 0.62, 2.2);
+  const n = gather();
+
+  const skinH = Math.min(1024, Math.max(64, Math.round(0.55 * S.h)));        // a little finer than it will be seen
+  if (whaleSkin.h !== skinH) {
+    whaleSkin.begin(Math.round(skinH * (WBOX[2] - WBOX[0]) / (WBOX[3] - WBOX[1])), skinH, 1);
+    whaleSkinPass.use();
+    gl.uniform2f(whaleSkinPass.at('u_res'), whaleSkin.w, whaleSkin.h);
+    gl.bindVertexArray(triShape);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    whaleSkin.end();
+  }
+
+  // 1. the glow of the shells in the water, drawn small and added up
+  light.begin(Math.max(2, Math.round(S.w * pacer.q)), Math.max(2, Math.round(S.h * pacer.q)));
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  if (rings) {
+    if (!floatOK) gl.blendEquation(gl.MAX);
+    ringPass.use();
+    gl.uniform2f(ringPass.at('u_asp'), 1 / ax, 1);
+    gl.bindVertexArray(ringShape);
+    gl.bindBuffer(gl.ARRAY_BUFFER, ringEach);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, RI.subarray(0, rings * 9));
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (RSEG + 1) * 2, rings);
+    gl.blendEquation(gl.FUNC_ADD);
+  }
+  light.end();
+
+  // 2. dark water, with that glow in it
+  gl.viewport(0, 0, S.w, S.h);
+  gl.disable(gl.BLEND);
+  showPass.use();
+  gl.uniform2f(showPass.at('u_res'), S.w, S.h);
+  gl.uniform1f(showPass.at('u_soften'), Kit.clamp((1 - pacer.q) * 2, 0, 1) * 0.75);
+  gl.bindVertexArray(triShape);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  // 3. everything a shell is passing over. All of it is light added to the dark: nothing here can hide anything else
+  gl.enable(gl.BLEND);
+  if (whale.on && whale.dir * whale.x < ax + 1.3) {
+    whalePass.use();
+    gl.uniform2f(whalePass.at('u_asp'), 1 / ax, 1);
+    gl.uniform4f(whalePass.at('u_at'), whale.x, whale.y, whale.z, whale.dir);
+    gl.uniform1f(whalePass.at('u_size'), 1);
+    gl.uniform1f(whalePass.at('u_beat'), whale.beat);
+    gl.bindVertexArray(bigShape);
+    // In six lengths, so that each need only know the shells crossing it, and a length no shell is on is not drawn at all.
+    // (Smaller pieces were tried, 36 and 96 of them: no faster, because nearly every piece has some shell on it.)
+    const wide = (WBOX[2] - WBOX[0]) / 6;
+    for (let i = 0; i < 6; i++) {
+      const a = WBOX[0] + wide * i, b = WBOX[0] + wide * (i + 1);
+      const x0 = whale.x + Math.min(a * whale.dir, b * whale.dir), x1 = x0 + wide;
+      if (x1 < -ax || x0 > ax) continue;
+      const m = touching(x0, whale.y + WBOX[1], whale.z, x1, whale.y + WBOX[3], whale.z + 0.18, 8, TAIL / 0.7);       // (light lingers on its outline)
+      if (!m && !REVEAL) continue;
+      shine(whalePass, m, NL, NK, NR);
+      gl.uniform4f(whalePass.at('u_box'), a, WBOX[1], b, WBOX[3]);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+  }
+  {
+    const x = angler.x + angler.face * angler.lunge, r = 1.6 * ANG;
+    const m = touching(x - r, angler.y - 1.05 * ANG, angler.z - 0.02, x + r, angler.y + 1.2 * ANG, angler.z + 0.16, 14, TAIL);
+    if (m || REVEAL || angler.glow > 0.01) {
+      anglerPass.use();
+      shine(anglerPass, m, NL, NK, NR);
+      gl.uniform2f(anglerPass.at('u_asp'), 1 / ax, 1);
+      gl.uniform4f(anglerPass.at('u_box'), -1.56, -1.0, 1.28, 1.16);
+      gl.uniform4f(anglerPass.at('u_at'), x, angler.y, angler.z, angler.face);
+      gl.uniform1f(anglerPass.at('u_size'), ANG);
+      gl.uniform1f(anglerPass.at('u_jaw'), angler.jaw);
+      gl.uniform1f(anglerPass.at('u_glow'), angler.glow);
+      gl.bindVertexArray(bigShape);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+  }
+  if (n || REVEAL) {
+    // dragonfish: lay each ribbon along its spine
+    let o = 0;
+    for (const h of hunters) {
+      for (let j = 0; j < NSPINE; j++) {
+        const a = h.spine[Math.max(j - 1, 0)], b = h.spine[Math.min(j + 1, NSPINE - 1)], c = h.spine[j];
+        let tx = a.x - b.x, ty = a.y - b.y;
+        const tl = Math.hypot(tx, ty) || 1e-6, u = j / (NSPINE - 1);
+        tx /= tl; ty /= tl;
+        const wave = (0.002 + 0.020 * u * u) * Math.sin(h.swim - u * 8.5);       // it swims with its whole length
+        const cx = c.x - ty * wave, cy = c.y + tx * wave;
+        const nx = -ty * h.roll * HUNTER_W * 1.25, ny = tx * h.roll * HUNTER_W * 1.25;
+        EV[o] = cx + nx; EV[o + 1] = cy + ny; EV[o + 2] = c.z; EV[o + 3] = u; EV[o + 4] = 1.25; EV[o + 5] = h.jaw;
+        EV[o + 6] = cx - nx; EV[o + 7] = cy - ny; EV[o + 8] = c.z; EV[o + 9] = u; EV[o + 10] = -1.25; EV[o + 11] = h.jaw;
+        o += 12;
+      }
+    }
+    eelPass.use();
+    shine(eelPass, n, FL, FK, FR);
+    gl.uniform2f(eelPass.at('u_asp'), 1 / ax, 1);
+    gl.bindVertexArray(eelShape);
+    gl.bindBuffer(gl.ARRAY_BUFFER, eelData);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, EV);
+    for (let i = 0; i < NHUNT; i++) gl.drawArrays(gl.TRIANGLE_STRIP, i * NSPINE * 2, NSPINE * 2);
+
+    // lanternfish
+    let m = 0;
+    for (const p of prey) {
+      if (!p.alive) continue;
+      const i = m++ * 9;
+      PI_[i] = p.x; PI_[i + 1] = p.y; PI_[i + 2] = p.z; PI_[i + 3] = Math.atan2(p.hy, p.hx);
+      PI_[i + 4] = p.len; PI_[i + 5] = p.beat; PI_[i + 6] = p.glow; PI_[i + 7] = Math.max(0.45, Math.hypot(p.hx, p.hy)); PI_[i + 8] = p.roll;
+    }
+    fishPass.use();
+    shine(fishPass, n, FL, FK, FR);
+    gl.uniform2f(fishPass.at('u_asp'), 1 / ax, 1);
+    gl.bindVertexArray(fishShape);
+    gl.bindBuffer(gl.ARRAY_BUFFER, fishEach);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, PI_.subarray(0, m * 9));
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, m);
+
+    // marine snow
+    snowPass.use();
+    shine(snowPass, n, FL, FK, FR);
+    gl.uniform2f(snowPass.at('u_asp'), 1 / ax, 1);
+    gl.uniform1f(snowPass.at('u_time'), simT);
+    gl.uniform1f(snowPass.at('u_px'), px);
+    gl.bindVertexArray(snowShape);
+    gl.drawArrays(gl.POINTS, 0, SNOW);
+  }
+
+  // sparks, and the rings where flashes were made
+  sparkPass.use();
+  gl.uniform2f(sparkPass.at('u_asp'), 1 / ax, 1);
+  gl.uniform1f(sparkPass.at('u_time'), simT);
+  gl.uniform1f(sparkPass.at('u_px'), px);
+  gl.bindVertexArray(sparkShape);
+  if (sparkDirty) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, sparkData);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, SP);
+    sparkDirty = false;
+  }
+  gl.drawArrays(gl.POINTS, 0, NSPARK);
+
+  while (marks.length && simT - marks[0].at > 4.2) marks.shift();
+  let k = 0;
+  for (const q of marks) { MK[k * 4] = q.x; MK[k * 4 + 1] = q.y; MK[k * 4 + 2] = q.at; MK[k * 4 + 3] = 0; k++; }
+  if (chime && Kit.sounding) { MK[k * 4] = EAR[0]; MK[k * 4 + 1] = EAR[1]; MK[k * 4 + 2] = simT; MK[k * 4 + 3] = 1; k++; }     // where you are listening from
+  if (k) {
+    markPass.use();
+    gl.uniform2f(markPass.at('u_asp'), 1 / ax, 1);
+    gl.uniform1f(markPass.at('u_time'), simT);
+    gl.uniform1f(markPass.at('u_px'), px);
+    gl.bindVertexArray(markShape);
+    gl.bindBuffer(gl.ARRAY_BUFFER, markData);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, MK.subarray(0, k * 4));
+    gl.drawArrays(gl.POINTS, 0, k);
+  }
+  gl.disable(gl.BLEND);
+}
+Kit.run({ step, draw });
+</script>
+</body>
+</html>

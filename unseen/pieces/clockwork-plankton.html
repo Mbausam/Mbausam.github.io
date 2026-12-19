@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clockwork Plankton</title>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+'use strict';
+/*
+  CLOCKWORK PLANKTON
+
+  Premise: gears with no machine. They drift in a slow current like plankton. When two
+  touch, they mesh — and from then on the tooth arithmetic is exact: every gear in a
+  colony has its angle *derived* from its parent's angle and the direction of the arm
+  between them, so teeth stay interlocked even while branches swing around each other
+  (which makes them roll, like planet gears). A few gears are motors (bright hubs).
+  A colony with a motor wakes into colour; one without coasts to a stop and goes grey.
+  Colonies are always trees: a closed loop of gears would jam, so loops never form.
+
+  Meshing rule, child j on parent i, arm direction a:
+      phi_j = a + PI - PI/Nj + (a - phi_i) * Ni/Nj
+*/
+
+const S = Kit.stage({ maxDpr: 2 });
+const ctx = S.ctx;
+const TAU = Math.PI * 2;
+
+const PALETTE = [[233, 180, 76], [239, 111, 82], [94, 203, 177], [127, 185, 234], [242, 228, 198], [200, 144, 220]];
+const DORMANT = [62, 86, 104];
+const ENGAGE = 0.38;          // seconds for teeth to slide into (or out of) mesh
+const MAXC = 15;              // largest colony
+let W, H, M, VREF, GAP, FLOW, SWIM;
+let gears = [], bonds = [], comps = [], motes = [];
+let time = 0, bg = null;
+
+/* ---------- geometry ---------- */
+function gearPath(g) {
+  const p = new Path2D();
+  const { N, r, ro, rr, gamma } = g;
+  for (let i = 0; i < N; i++) {
+    const a = i * gamma;
+    const pts = [[rr, -0.5], [rr, -0.32], [r, -0.24], [ro, -0.13], [ro, 0.13], [r, 0.24], [rr, 0.32]];
+    for (let j = 0; j < pts.length; j++) {
+      const th = a + pts[j][1] * gamma, x = pts[j][0] * Math.cos(th), y = pts[j][0] * Math.sin(th);
+      if (i === 0 && j === 0) p.moveTo(x, y); else p.lineTo(x, y);
+    }
+  }
+  p.closePath();
+  const hole = (x, y, rad) => { p.moveTo(x + rad, y); p.arc(x, y, rad, 0, TAU); };
+  hole(0, 0, Math.max(0.7 * M, 0.13 * rr));                         // axle
+  if (N >= 20) {                                                    // spoked wheel
+    const spokes = N >= 28 ? 6 : 5, ri = 0.36 * rr, rw = rr - 1.5 * M, half = 0.8 * M;
+    if (rw - ri > 1.6 * M) {
+      for (let s = 0; s < spokes; s++) {
+        const a0 = s * TAU / spokes, a1 = (s + 1) * TAU / spokes;
+        p.moveTo(rw * Math.cos(a0 + half / rw), rw * Math.sin(a0 + half / rw));
+        p.arc(0, 0, rw, a0 + half / rw, a1 - half / rw);
+        p.lineTo(ri * Math.cos(a1 - half / ri), ri * Math.sin(a1 - half / ri));
+        p.arc(0, 0, ri, a1 - half / ri, a0 + half / ri, true);
+        p.closePath();
+      }
+    }
+  } else if (N >= 12) {                                             // drilled plate
+    const holes = N >= 16 ? 4 : 3;
+    for (let s = 0; s < holes; s++) hole(0.57 * rr * Math.cos(s * TAU / holes), 0.57 * rr * Math.sin(s * TAU / holes), 0.2 * rr);
+  } else {
+    hole(0.52 * rr, 0, 0.17 * rr);                                  // one index mark
+  }
+  return p;
+}
+
+function makeGear(x, y, N, motor) {
+  const r = M * N / 2;
+  const g = {
+    x, y, px: x, py: y, vx: 0, vy: 0,
+    N, r, ro: r + M, rr: r - 1.25 * M, gamma: TAU / N, mass: r * r,
+    phi: Kit.range(0, TAU), off: 0, disp: 0,
+    motor, vm: 0, v: 0, pv: 0, act: 0,
+    rgb: Kit.pick(PALETTE), adj: [], comp: -1, parent: null, depth: 0, cool: 0,
+  };
+  g.disp = g.phi;
+  if (motor) g.vm = (Kit.rand() < 0.5 ? -1 : 1) * Kit.range(0.55, 1) * VREF;
+  g.path = gearPath(g);
+  return g;
+}
+
+function build() {
+  W = S.w; H = S.h;
+  const unit = Math.min(W, H) / 1080;
+  M = Kit.num('module', Math.max(2.6, 4.4 * unit));   // tooth module: pitch radius = M * teeth / 2  (?module=9 for a close-up)
+  VREF = 16 * M;                        // top pitch-line speed (about five teeth a second)
+  GAP = 0.7 * M;
+  FLOW = 20 * Math.max(unit, 0.45);
+  SWIM = 9 * Math.max(unit, 0.45);
+  gears = []; bonds = []; comps = [];
+  sprites.clear();
+  let area = 0, tries = 0;
+  while (area < 0.25 * W * H && gears.length < 240 && tries < 6000) {
+    tries++;
+    const N = 8 + Math.floor(27 * Math.pow(Kit.rand(), 2));
+    const ro = M * N / 2 + M;
+    const x = Kit.range(ro, W - ro), y = Kit.range(ro, H - ro);
+    if (gears.some((g) => Math.hypot(g.x - x, g.y - y) < g.ro + ro + 2 * M)) continue;
+    gears.push(makeGear(x, y, N, Kit.rand() < 0.24));
+    area += Math.PI * ro * ro;
+  }
+  if (gears.filter((g) => g.motor).length < 3) {
+    for (const g of gears.slice(0, 3)) { g.motor = true; g.vm = Kit.range(0.6, 1) * VREF; }
+  }
+  motes = Array.from({ length: 150 }, () => ({ x: Kit.range(0, W), y: Kit.range(0, H), s: Kit.range(0.5, 1.5), a: Kit.range(0.1, 0.34) }));
+  backdrop();
+  retree();
+}
+
+function backdrop() {                  // the water: painted once, then copied each frame
+  bg = document.createElement('canvas');
+  bg.width = W; bg.height = H;
+  const b = bg.getContext('2d');
+  const grad = b.createRadialGradient(W * 0.5, H * 0.45, 0, W * 0.5, H * 0.5, Math.hypot(W, H) * 0.6);
+  grad.addColorStop(0, '#143a52');
+  grad.addColorStop(0.6, '#0c2433');
+  grad.addColorStop(1, '#06121b');
+  b.fillStyle = grad;
+  b.fillRect(0, 0, W, H);
+}
+
+/* ---------- sprites ----------
+   Tracing every tooth of every gear three times a frame is what made this piece slow.
+   Each kind of gear (tooth count x colour) is drawn once into a small picture, at twice
+   size so it stays crisp when turned, and after that it is only stamped. */
+const SS = 2;
+const sprites = new Map();
+function sprite(g, kind) {             // kind: 'shadow', 'dormant', or a colour as 'r,g,b'
+  const key = g.N + '|' + kind;
+  let sp = sprites.get(key);
+  if (sp) return sp;
+  const half = Math.ceil(g.ro + 2), c = document.createElement('canvas');
+  c.width = c.height = half * 2 * SS;
+  const x = c.getContext('2d');
+  x.translate(half * SS, half * SS);
+  x.scale(SS, SS);
+  if (kind === 'shadow') {
+    x.fillStyle = 'rgba(1, 7, 12, 0.38)';
+    x.fill(g.path, 'evenodd');
+  } else {
+    x.fillStyle = `rgb(${kind === 'dormant' ? DORMANT.join(',') : kind})`;
+    x.fill(g.path, 'evenodd');
+    x.lineWidth = Math.max(1, 0.2 * M);
+    x.strokeStyle = 'rgba(0, 10, 18, 0.34)';
+    x.stroke(g.path);
+    if (g.rr > 5 * M) {                                // a turned groove inside the rim
+      x.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+      x.beginPath(); x.arc(0, 0, g.rr - 0.7 * M, 0, TAU); x.stroke();
+    }
+  }
+  sp = { c, half };
+  sprites.set(key, sp);
+  return sp;
+}
+function stamp(sp, x, y, turn) {
+  ctx.setTransform(1, 0, 0, 1, x, y);
+  ctx.rotate(turn);
+  ctx.drawImage(sp.c, -sp.half, -sp.half, 2 * sp.half, 2 * sp.half);
+}
+let halo = null;
+function haloSprite() {                // the glow round a motor's hub
+  if (halo) return halo;
+  halo = document.createElement('canvas');
+  halo.width = halo.height = 128;
+  const x = halo.getContext('2d'), grad = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255, 226, 150, 1)');
+  grad.addColorStop(1, 'rgba(255, 226, 150, 0)');
+  x.fillStyle = grad;
+  x.fillRect(0, 0, 128, 128);
+  return halo;
+}
+
+// a resized window keeps its colonies: everything just shuffles to fit
+function resize() {
+  const sx = S.w / W, sy = S.h / H;
+  for (const g of gears) { g.x *= sx; g.y *= sy; }
+  for (const m of motes) { m.x *= sx; m.y *= sy; }
+  W = S.w; H = S.h;
+  backdrop();
+}
+
+/* ---------- colonies: who drives whom ---------- */
+const other = (b, g) => (b.a === g ? b.b : b.a);
+const wrapTooth = (x, gamma) => x - gamma * Math.round(x / gamma);
+
+function kinematics() {
+  for (const c of comps) {
+    for (let i = 1; i < c.order.length; i++) {
+      const g = c.order[i], p = g.parent;
+      const a = Math.atan2(g.y - p.y, g.x - p.x);
+      g.phi = a + Math.PI - Math.PI / g.N + (a - p.phi) * p.N / g.N;
+    }
+  }
+}
+
+// Rebuild colonies after a bond forms or breaks. Each gear keeps the angle it is
+// showing; any correction is at most half a tooth and is eased away in `step`.
+function retree() {
+  for (const g of gears) { g.comp = -1; g.parent = null; }
+  comps = [];
+  for (const start of gears) {
+    if (start.comp !== -1) continue;
+    const id = comps.length, members = [start];
+    start.comp = id;
+    for (let i = 0; i < members.length; i++) {
+      for (const b of members[i].adj) {
+        const o = other(b, members[i]);
+        if (o.comp === -1) { o.comp = id; members.push(o); }
+      }
+    }
+    let root = null;                                   // strongest motor leads; failing that, the biggest gear
+    for (const g of members) if (g.motor && (!root || Math.abs(g.vm) > Math.abs(root.vm))) root = g;
+    if (!root) for (const g of members) if (!root || g.N > root.N) root = g;
+    const order = [root], seen = new Set(order);
+    root.depth = 0;
+    for (let i = 0; i < order.length; i++) {
+      for (const b of order[i].adj) {
+        const o = other(b, order[i]);
+        if (!seen.has(o)) { seen.add(o); o.parent = order[i]; o.depth = order[i].depth + 1; order.push(o); }
+      }
+    }
+    root.v = root.pv;                                  // it keeps turning at the rate it was turning
+    root.phi = root.disp;
+    root.off = 0;
+    comps.push({ root, order });
+  }
+  kinematics();
+  for (const c of comps) for (const g of c.order) if (g !== c.root) g.off = wrapTooth(g.disp - g.phi, g.gamma);
+}
+
+/* ---------- drift ---------- */
+function flow(x, y, t, out) {                          // divergence-free: slow eddies that wander
+  const a = TAU / Math.min(W, H) * 0.8, b = a * 1.7;
+  out[0] = FLOW * (Math.sin(a * x + 0.07 * t) * Math.cos(a * y - 0.05 * t)
+         + 0.5 * Math.sin(b * x - 0.04 * t + 1.3) * Math.cos(b * y + 0.06 * t + 0.4));
+  out[1] = -FLOW * (Math.cos(a * x + 0.07 * t) * Math.sin(a * y - 0.05 * t)
+         + 0.5 * Math.cos(b * x - 0.04 * t + 1.3) * Math.sin(b * y + 0.06 * t + 0.4));
+}
+
+const bonded = (a, b) => a.adj.some((x) => x.a === b || x.b === b);
+
+function physics(dt) {
+  const f = [0, 0], drag = 1 - Math.exp(-dt / 1.2);
+  for (const g of gears) {
+    flow(g.x, g.y, time, f);
+    g.vx += (f[0] - g.vx) * drag;
+    g.vy += (f[1] - g.vy) * drag;
+  }
+  // a driven gear is dragged round its parent, so trains curl and uncurl
+  for (const g of gears) {
+    const p = g.parent;
+    if (!p) continue;
+    const dx = g.x - p.x, dy = g.y - p.y, d = Math.hypot(dx, dy) || 1;
+    const k = SWIM * (p.pv / VREF) * dt, share = g.mass / p.mass;
+    g.vx += -dy / d * k; g.vy += dx / d * k;
+    p.vx -= -dy / d * k * share; p.vy -= dx / d * k * share;
+  }
+  for (const g of gears) {
+    g.px = g.x; g.py = g.y;
+    g.x += g.vx * dt; g.y += g.vy * dt;
+  }
+  for (let it = 0; it < 6; it++) {
+    for (const b of bonds) {                           // arms keep their length
+      const A = b.a, B = b.b, dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 1e-6;
+      const k = (d - b.L) / d, wa = 1 / A.mass, wb = 1 / B.mass, ws = wa + wb;
+      A.x += dx * k * wa / ws; A.y += dy * k * wa / ws;
+      B.x -= dx * k * wb / ws; B.y -= dy * k * wb / ws;
+    }
+    for (let i = 0; i < gears.length; i++) {           // everything else keeps clear
+      const A = gears[i];
+      for (let j = i + 1; j < gears.length; j++) {
+        const B = gears[j], min = A.ro + B.ro + GAP, dx = B.x - A.x, dy = B.y - A.y;
+        if (dx > min || dx < -min || dy > min || dy < -min) continue;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= min * min || bonded(A, B)) continue;
+        const d = Math.sqrt(d2) || 1e-6, k = 0.5 * (min - d) / d, wa = 1 / A.mass, wb = 1 / B.mass, ws = wa + wb;
+        A.x -= dx * k * wa / ws; A.y -= dy * k * wa / ws;
+        B.x += dx * k * wb / ws; B.y += dy * k * wb / ws;
+      }
+    }
+    for (const g of gears) {                           // soft walls
+      const m = g.ro + M;
+      if (g.x < m) g.x += (m - g.x) * 0.5; else if (g.x > W - m) g.x -= (g.x - (W - m)) * 0.5;
+      if (g.y < m) g.y += (m - g.y) * 0.5; else if (g.y > H - m) g.y -= (g.y - (H - m)) * 0.5;
+    }
+  }
+  for (const g of gears) { g.vx = (g.x - g.px) / dt; g.vy = (g.y - g.py) / dt; }
+}
+
+/* ---------- meshing and letting go ---------- */
+// could `add` sit in mesh against g, in direction ang, without hitting g's other neighbours?
+function roomFor(g, add, ang) {
+  const cx = g.x + (g.r + add.r) * Math.cos(ang), cy = g.y + (g.r + add.r) * Math.sin(ang);
+  for (const b of g.adj) {
+    const n = other(b, g), na = Math.atan2(n.y - g.y, n.x - g.x);
+    const nx = g.x + (g.r + n.r) * Math.cos(na), ny = g.y + (g.r + n.r) * Math.sin(na);
+    if (Math.hypot(cx - nx, cy - ny) < add.ro + n.ro + GAP) return false;
+  }
+  return true;
+}
+const capacity = (g) => (g.N < 12 ? 2 : g.N < 20 ? 3 : 4);
+
+function updateBonds(dt) {
+  let changed = false;
+  for (let i = bonds.length - 1; i >= 0; i--) {
+    const b = bonds[i], meshed = b.a.r + b.b.r, apart = b.a.ro + b.b.ro + GAP + 0.5 * M;
+    b.t += dt;
+    if (b.state === 0) {                               // sliding into mesh
+      b.L = Kit.lerp(b.L0, meshed, Kit.smooth(0, ENGAGE, b.t));
+      if (b.t >= ENGAGE) { b.state = 1; b.t = 0; }
+    } else if (b.state === 1) {
+      b.L = meshed;
+      b.life -= dt;
+      if (b.life <= 0) { b.state = 2; b.t = 0; }
+    } else {                                           // sliding out
+      b.L = Kit.lerp(meshed, apart, Kit.smooth(0, ENGAGE, b.t));
+      if (b.t >= ENGAGE) {
+        bonds.splice(i, 1);
+        for (const g of [b.a, b.b]) { g.adj.splice(g.adj.indexOf(b), 1); g.cool = 4; }
+        changed = true;
+      }
+    }
+  }
+  for (const g of gears) g.cool -= dt;
+  search:
+  for (let i = 0; i < gears.length; i++) {
+    const A = gears[i];
+    if (A.cool > 0 || A.adj.length >= capacity(A)) continue;
+    for (let j = i + 1; j < gears.length; j++) {
+      const B = gears[j];
+      if (B.comp === A.comp || B.cool > 0 || B.adj.length >= capacity(B)) continue;
+      const d = Math.hypot(B.x - A.x, B.y - A.y);
+      if (d > A.ro + B.ro + GAP + 0.4 * M) continue;
+      if (comps[A.comp].order.length + comps[B.comp].order.length > MAXC) continue;
+      const ang = Math.atan2(B.y - A.y, B.x - A.x);
+      if (!roomFor(A, B, ang) || !roomFor(B, A, ang + Math.PI)) continue;
+      const b = { a: A, b: B, L: d, L0: d, state: 0, t: 0, life: 10 - 48 * Math.log(1 - Kit.rand()) };
+      bonds.push(b); A.adj.push(b); B.adj.push(b);
+      changed = true;
+      break search;                                    // one new mesh per frame is plenty
+    }
+  }
+  if (changed) retree();
+}
+
+function step(dt) {
+  time += dt;
+  physics(dt);
+  updateBonds(dt);
+  for (const c of comps) {
+    const r = c.root;
+    const target = r.motor ? r.vm * Kit.clamp(7 / c.order.length, 0.4, 1) : 0;   // big colonies labour
+    r.v += (target - r.v) * (1 - Math.exp(-dt / (r.motor ? 0.7 : 2.4)));
+    r.phi += r.v / r.r * dt;
+  }
+  kinematics();
+  const ease = Math.exp(-dt / 0.07), wake = 1 - Math.exp(-dt / 0.6);
+  for (const c of comps) {
+    for (const g of c.order) {
+      g.off *= ease;
+      g.disp = g.phi + g.off;
+      g.pv = c.root.v * (g.depth & 1 ? -1 : 1);
+      g.act += (Math.min(1, Math.abs(g.pv) / (0.4 * VREF)) - g.act) * wake;
+    }
+  }
+  const f = [0, 0];
+  for (const m of motes) {
+    flow(m.x, m.y, time, f);
+    m.x = (m.x + f[0] * 1.8 * dt + W) % W;
+    m.y = (m.y + f[1] * 1.8 * dt + H) % H;
+  }
+}
+
+/* ---------- drawing ---------- */
+function draw() {
+  const px = S.dpr;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(bg, 0, 0);
+  ctx.fillStyle = '#bfe6f5';
+  for (const m of motes) {
+    ctx.globalAlpha = m.a;
+    ctx.fillRect(m.x, m.y, m.s * px, m.s * px);
+  }
+  ctx.globalAlpha = 1;
+
+  const sh = 0.75 * M;
+  for (const g of gears) stamp(sprite(g, 'shadow'), g.x + sh, g.y + 1.5 * sh, g.disp);
+  for (const g of gears) {                             // dormant grey, with its own colour faded in over it as it wakes
+    if (g.act < 0.995) stamp(sprite(g, 'dormant'), g.x, g.y, g.disp);
+    if (g.act > 0.005) {
+      ctx.globalAlpha = Math.min(1, g.act);
+      stamp(sprite(g, g.rgb.join(',')), g.x, g.y, g.disp);
+      ctx.globalAlpha = 1;
+    }
+  }
+  // motors: a lit hub
+  const glowPic = haloSprite();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const g of gears) {
+    if (!g.motor) continue;
+    const reach = Math.max(1.5 * M, 0.24 * g.rr) * 3.2;
+    ctx.setTransform(1, 0, 0, 1, g.x, g.y);
+    ctx.globalAlpha = 0.36 * (0.35 + 0.65 * g.act);
+    ctx.drawImage(glowPic, -reach, -reach, 2 * reach, 2 * reach);
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  for (const g of gears) {
+    if (!g.motor) continue;
+    const hub = Math.max(1.5 * M, 0.24 * g.rr);
+    ctx.setTransform(1, 0, 0, 1, g.x, g.y);
+    ctx.fillStyle = '#fff3cc';
+    ctx.beginPath(); ctx.arc(0, 0, hub, 0, TAU); ctx.fill();
+    ctx.rotate(g.disp);
+    ctx.fillStyle = 'rgba(40, 20, 0, 0.75)';             // a mark, so you can see the hub turn
+    ctx.beginPath(); ctx.arc(hub * 0.52, 0, hub * 0.2, 0, TAU); ctx.fill();
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+// click a gear to fit it with a motor, or to take its motor away
+addEventListener('pointerdown', (e) => {
+  const k = S.w / innerWidth, x = e.clientX * k, y = e.clientY * k;
+  let hit = null;
+  for (const g of gears) if (Math.hypot(g.x - x, g.y - y) < g.ro && (!hit || g.r < hit.r)) hit = g;
+  if (!hit) return;
+  hit.motor = !hit.motor;
+  hit.vm = hit.motor ? (Kit.rand() < 0.5 ? -1 : 1) * Kit.range(0.6, 1) * VREF : 0;
+  retree();
+});
+
+build();
+if (!Kit.query.has('warm')) for (let i = 0; i < 900; i++) step(1 / 60);   // open on a sea that already has colonies
+S.onResize = resize;
+Kit.caption({
+  title: 'Clockwork Plankton',
+  premise: 'Loose gears drift in a current. Where two touch, they mesh, and the arithmetic of teeth takes ' +
+           'over: motors (bright hubs) wake whole colonies into colour; without one, a colony coasts to grey.',
+  keys: 'click a gear: give it a motor, or take it away',
+});
+Kit.run({ step, draw });
+</script>
+</body>
+</html>

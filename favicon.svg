@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Samuel Mbau</title>
+  <!-- a lamp that has outrun its own light: three wakes, one for each colour, white where all three have arrived -->
+  <rect width="64" height="64" rx="13" fill="#0A1020"/>
+  <g fill="none" stroke-width="9" stroke-linecap="round" style="mix-blend-mode:screen">
+    <path d="M45 19 C 33 21, 19 30, 12 47" stroke="#ff2a2a" style="mix-blend-mode:screen"/>
+    <path d="M45 19 C 36 25, 26 37, 23 52" stroke="#18f04a" style="mix-blend-mode:screen"/>
+    <path d="M45 19 C 41 28, 36 41, 37 54" stroke="#4a62ff" style="mix-blend-mode:screen"/>
+  </g>
+  <circle cx="45" cy="19" r="7.5" fill="#fff"/>
+</svg>

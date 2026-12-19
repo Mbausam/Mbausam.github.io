@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shadowfall</title>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+'use strict';
+/*
+  SHADOWFALL
+
+  Premise: shadow is a substance. Wherever light is blocked it settles on the wall
+  like soot, slowly, and it has weight. When the light comes back it lets go and falls.
+
+  What follows from that:
+    - a thing that stays put grows a deep shadow; a thing that hurries past leaves
+      only a pale smear (the pendulum's shadow is dark at both ends and thin between)
+    - as the sun moves, the stale edge of every shadow peels off and drops
+    - at night nothing is lit, so shadow settles on the whole wall. That is all
+      night is. At dawn the first light peels it off in strips and it falls in a heap.
+
+  How it is kept:
+    film   a half-resolution image whose opacity is how much shadow has settled
+    mask   where light is blocked right now, redrawn every frame from the objects
+    Five times a second everything in "film but not mask" is found, grouped into
+    connected patches, and each patch that has been lit long enough is cut out of
+    the film as its own little image and handed to gravity.
+*/
+
+const TAU = Math.PI * 2;
+const S = Kit.stage({ maxDpr: 1.5 });
+const ctx = S.ctx;
+
+const FLOOR_Y = -0.74;            // world units: 1 = half the window height, y up
+const FILM = '#171a33', NIGHT_RGB = [16, 18, 36];
+const DAY = 66, NIGHT = 8.5, DAWN = 4.4;      // seconds
+const SETTLE = 1.2;               // seconds for a still shadow to settle most of the way
+const REL = 0.2;                  // seconds between checks for film that light has reached
+const LIT = 3;                    // opacity (of 255) below which a cell counts as bare wall
+const THIN = 72;                  // opacity below which film is too thin to fall in one piece
+const DEPTH = 0.42;               // how far the mobile reaches toward and away from the wall
+const DENSITY = 0.12;             // how much heap a given area of shadow makes
+const NCOL = 720, XR = 2.7;       // the heap: columns across x in [-XR, XR]
+const DXC = 2 * XR / (NCOL - 1);
+
+/* ---------- layers ---------- */
+let W, H, U, A, LW, LH, FW, FH;
+let film, fctx, mask, mctx, guard, gctx, temp, tctx, half, hctx, low, lctx, tiny, tiny2d, cut, cctx, wall;
+let litAge, lab, stack;
+function mk(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+function layout() {
+  const oldFilm = film, oldW = W, oldH = H, oldFW = FW, oldFH = FH;
+  W = S.w; H = S.h; U = H / 2; A = W / H;
+  LW = Math.ceil(W / 8); LH = Math.ceil(H / 8); FW = LW * 4; FH = LH * 4;
+  film = mk(FW, FH); fctx = film.getContext('2d');
+  if (oldFilm) {                                  // keep what has settled, in the same place on the wall
+    const k = H / oldH;
+    fctx.drawImage(oldFilm, W / 4 - oldW / 4 * k, 0, oldFW * k, oldFH * k);
+  }
+  mask = mk(FW, FH); mctx = mask.getContext('2d');
+  guard = mk(FW, FH); gctx = guard.getContext('2d');
+  temp = mk(FW, FH); tctx = temp.getContext('2d');
+  cut = mk(FW, FH); cctx = cut.getContext('2d');
+  half = mk(FW / 2, FH / 2); hctx = half.getContext('2d');
+  low = mk(LW, LH); lctx = low.getContext('2d', { willReadFrequently: true });
+  tiny = mk(LW, LH); tiny2d = tiny.getContext('2d');
+  litAge = new Float32Array(LW * LH); lab = new Int32Array(LW * LH); stack = new Int32Array(LW * LH);
+  paintWall();
+}
+
+function paintWall() {
+  wall = mk(W, H);
+  const c = wall.getContext('2d'), fy = H / 2 - FLOOR_Y * U;
+  const g = c.createLinearGradient(0, 0, 0, fy);
+  g.addColorStop(0, '#f4ede1'); g.addColorStop(1, '#e9e0d0');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  let s = 12345;
+  const r = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < 240; i++) {                 // uneven plaster
+    const x = r() * W, y = r() * fy, rad = (0.05 + 0.3 * r()) * H, light = r() < 0.5;
+    const gr = c.createRadialGradient(x, y, 0, x, y, rad);
+    gr.addColorStop(0, light ? 'rgba(255,255,255,0.055)' : 'rgba(150,128,96,0.045)');
+    gr.addColorStop(1, light ? 'rgba(255,255,255,0)' : 'rgba(150,128,96,0)');
+    c.fillStyle = gr; c.fillRect(x - rad, y - rad, 2 * rad, 2 * rad);
+  }
+  for (let i = 0; i < 14000; i++) {               // grain
+    const d = 1 + Math.floor(r() * 2);
+    c.fillStyle = r() < 0.5 ? 'rgba(255,255,255,0.07)' : 'rgba(120,100,76,0.06)';
+    c.fillRect(Math.floor(r() * W), Math.floor(r() * fy), d, d);
+  }
+  const sk = 0.055 * U, line = Math.max(1, Math.round(S.dpr));   // skirting board
+  c.fillStyle = '#e6decf'; c.fillRect(0, fy - sk, W, sk);
+  c.fillStyle = 'rgba(70,58,44,0.28)'; c.fillRect(0, fy - sk, W, line);
+  c.fillStyle = 'rgba(255,255,255,0.4)'; c.fillRect(0, fy - sk + line, W, line);
+}
+
+/* ---------- the things that block the light ---------- */
+const COL = {
+  red: [212, 60, 42], yellow: [236, 180, 52], blue: [42, 86, 150], black: [30, 30, 36],
+  brass: [200, 152, 60], steel: [58, 58, 66], paper: [251, 248, 241],
+};
+const ph = Array.from({ length: 12 }, () => Kit.range(0, TAU));
+const MOB = { x: -0.28, y: 0.80, z: 0.52 };
+const parts = [];
+const rod = (a, b, w, col) => parts.push({ kind: 'rod', pts: [a, b], w, col: col || 'steel', z: (a[2] + b[2]) / 2 });
+function ringPoints(c, r, yaw, n) {
+  const pts = [], cy = Math.cos(yaw), sy = Math.sin(yaw) * DEPTH;
+  for (let i = 0; i < n; i++) {
+    const a = i / n * TAU, ca = Math.cos(a) * r;
+    pts.push([c[0] + ca * cy, c[1] + Math.sin(a) * r, c[2] + ca * sy]);
+  }
+  return pts;
+}
+const disc = (c, r, yaw, col) => parts.push({ kind: 'poly', pts: ringPoints(c, r, yaw, 30), col, z: c[2] });
+const hoop = (c, r, yaw, w, col) => parts.push({ kind: 'loop', pts: ringPoints(c, r, yaw, 40), w, col, z: c[2] });
+function leaf(from, drop, r, yaw, col) {          // a disc hanging on a thread
+  const q = [from[0], from[1] - drop, from[2]];
+  rod(from, q, 0.0035);
+  disc([q[0], q[1] - r, q[2]], r, yaw, col);
+}
+const ARMS = [
+  { L: 0.66, cut: 0.40, w: 0.10, leaf: 0.125, col: 'red', dropA: 0.15, dropB: 0.20 },
+  { L: 0.50, cut: 0.46, w: -0.16, leaf: 0.085, col: 'yellow', dropA: 0.13, dropB: 0.17 },
+  { L: 0.34, cut: 0.50, w: 0.24, leaf: 0.060, col: 'blue', dropA: 0.10, dropB: 0.15, last: 0.05 },
+];
+const user = { x: 0, y: 0, at: -1e9 };
+const handUp = () => !Kit.embed && performance.now() - user.at < 6000;
+
+function scene(t) {
+  parts.length = 0;
+  // a mobile: three balanced arms, each turning on its own thread
+  let p = [MOB.x, MOB.y, MOB.z];
+  rod([MOB.x, 1.3, MOB.z], p, 0.0035);
+  ARMS.forEach((a, i) => {
+    const th = ph[i] + a.w * t + 0.5 * Math.sin(0.11 * t + ph[i + 3]);
+    const dx = Math.cos(th), dz = Math.sin(th) * DEPTH;
+    const near = [p[0] - a.cut * a.L * dx, p[1], p[2] - a.cut * a.L * dz];
+    const far = [p[0] + (1 - a.cut) * a.L * dx, p[1], p[2] + (1 - a.cut) * a.L * dz];
+    rod(near, far, 0.007);
+    leaf(near, a.dropA, a.leaf, ph[i + 6] + (i % 2 ? -0.2 : 0.2) * t, a.col);
+    if (a.last) leaf(far, a.dropB, a.last, ph[9] - 0.26 * t, 'black');
+    else { const q = [far[0], far[1] - a.dropB, far[2]]; rod(far, q, 0.0035); p = q; }
+  });
+  // a pendulum: quick through the middle, slow at each end
+  const P = [1.06, 1.2, 0.3], al = 0.5 * Math.sin(TAU * t / 3.6 + ph[10]);
+  const bob = [P[0] + 1.32 * Math.sin(al), P[1] - 1.32 * Math.cos(al), 0.3];
+  rod(P, bob, 0.007);
+  disc(bob, 0.115, 0, 'brass');
+  // a hoop on a stand, which never moves at all
+  const hc = [-0.98, -0.22, 0.42];
+  hoop(hc, 0.23, 0.5, 0.03, 'black');
+  rod([hc[0], hc[1] - 0.23, hc[2]], [hc[0], FLOOR_Y, hc[2]], 0.012);
+  rod([hc[0] - 0.1, FLOOR_Y + 0.007, hc[2]], [hc[0] + 0.1, FLOOR_Y + 0.007, hc[2]], 0.014);
+  // and your hand
+  if (handUp()) disc([user.x, Math.max(user.y, FLOOR_Y + 0.1), 0.3], 0.07, 0, 'paper');
+}
+
+/* ---------- the sun ---------- */
+let time = 0, clock = Kit.num('clock', 0.2 * DAY);      // ?clock=60 starts near dusk
+let night = false, sunX = 0, sunY = 0, dawn = 1, dark = 0, dayF = 0.2;
+function sun() {
+  night = clock >= DAY;
+  dayF = night ? 1 : clock / DAY;
+  sunX = Math.cos(Math.PI * dayF);                         // shadows lean right in the morning, left by evening
+  sunY = 0.18 + 0.55 * Math.sin(Math.PI * dayF);           // and hang lowest at noon
+  dawn = !night && clock < DAWN ? clock / DAWN : 1;        // 0..1 while first light crosses the wall
+  dark = night ? Kit.smooth(0, 3.2, clock - DAY) : 1 - Kit.smooth(0, 0.9, dawn);
+}
+const TINTS = [[0, 255, 212, 194], [0.1, 255, 236, 214], [0.5, 255, 251, 242], [0.86, 255, 228, 190], [1, 246, 190, 150]];
+function tint() {
+  let i = 1;
+  while (i < TINTS.length - 1 && TINTS[i][0] < dayF) i++;
+  const a = TINTS[i - 1], b = TINTS[i], f = Kit.clamp((dayF - a[0]) / (b[0] - a[0]), 0, 1);
+  return `rgb(${Math.round(Kit.lerp(a[1], b[1], f))},${Math.round(Kit.lerp(a[2], b[2], f))},${Math.round(Kit.lerp(a[3], b[3], f))})`;
+}
+
+/* ---------- drawing a part, either where it is or where its shadow lands ---------- */
+function trace(c, part, sx, sy) {
+  const pts = part.pts;
+  c.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const q = pts[i], x = q[0] + q[2] * sx, y = q[1] - q[2] * sy;
+    if (i) c.lineTo(x, y); else c.moveTo(x, y);
+  }
+  if (part.kind !== 'rod') c.closePath();
+}
+
+// Where the light is blocked right now. With pad > 0 every shape is drawn a hair
+// too big: that version decides what counts as "lit", so the blurred rim of a
+// shadow that has not moved is never mistaken for film the light has reached.
+function drawShadows(c, pad) {
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, FW, FH);
+  c.setTransform(U / 2, 0, 0, -U / 2, W / 4, H / 4);
+  c.fillStyle = c.strokeStyle = FILM;
+  c.lineCap = c.lineJoin = 'round';
+  if (night) {
+    c.fillRect(-A - 1, FLOOR_Y, 2 * A + 2, 3);
+  } else {
+    for (const p of parts) {
+      if (p.kind === 'rod' && p.w < 0.01) continue;         // threads and wires are too thin to keep the light off
+      trace(c, p, sunX, sunY);
+      if (p.kind === 'poly') { c.fill(); if (pad) { c.lineWidth = 2 * pad; c.stroke(); } }
+      else { c.lineWidth = p.w + 2 * pad; c.stroke(); }
+    }
+    if (dawn < 1) {                                // first light crosses the wall from the left, on a slant
+      const xt = -A - 0.7 + (2 * A + 1.4) * Kit.smooth(0, 1, dawn) - pad;
+      c.beginPath();
+      c.moveTo(xt + 0.36, -1.2); c.lineTo(xt - 0.36, 1.2);
+      c.lineTo(A + 2, 1.2); c.lineTo(A + 2, -1.2);
+      c.fill();
+    }
+  }
+  c.clearRect(-A - 2, -3, 2 * A + 4, FLOOR_Y + 3);         // the wall ends at the floor
+}
+
+/* ---------- settling, and letting go ---------- */
+function settle(amount) {
+  fctx.globalAlpha = amount;
+  fctx.drawImage(mask, 0, 0);
+  fctx.globalAlpha = 1;
+}
+
+const flakes = [];
+const fate = [];                                   // per patch this round: 1 = too thin to fall, it fades
+function release(dtRel) {
+  // all the settled shadow that light is touching right now, shrunk to a coarse grid
+  drawShadows(gctx, 3 / U);
+  tctx.globalCompositeOperation = 'copy'; tctx.drawImage(film, 0, 0);
+  tctx.globalCompositeOperation = 'destination-out'; tctx.drawImage(guard, 0, 0);
+  hctx.globalCompositeOperation = 'copy'; hctx.drawImage(temp, 0, 0, FW / 2, FH / 2);
+  lctx.globalCompositeOperation = 'copy'; lctx.drawImage(half, 0, 0, LW, LH);
+  const px = lctx.getImageData(0, 0, LW, LH).data, n = LW * LH;
+  for (let c = 0; c < n; c++) litAge[c] = px[c * 4 + 3] >= LIT ? litAge[c] + dtRel : 0;
+
+  lab.fill(0);
+  fate.length = 0;
+  let id = 0, anyThin = false;
+  for (let c0 = 0; c0 < n; c0++) {
+    if (lab[c0] || litAge[c0] === 0) continue;
+    id++;
+    let top = 0, area = 0, weight = 0, peak = 0, oldest = 0, x0 = LW, x1 = 0, y0 = LH, y1 = 0;
+    stack[top++] = c0; lab[c0] = id;
+    while (top) {
+      const c = stack[--top], x = c % LW, y = (c - x) / LW, a = px[c * 4 + 3];
+      area++; weight += a / 255;
+      if (a > peak) peak = a;
+      if (litAge[c] > oldest) oldest = litAge[c];
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= LW || yy >= LH) continue;
+        const cc = yy * LW + xx;
+        if (!lab[cc] && litAge[cc] > 0) { lab[cc] = id; stack[top++] = cc; }
+      }
+    }
+    if (peak < THIN || weight < 1.5) { fate[id] = 1; anyThin = true; continue; }
+    // thick enough to hold together: the bigger the patch, the heavier, the sooner it tears free
+    const hold = Kit.lerp(2.2, 0.3, Kit.smooth(0.0004, 0.012, area / n));
+    if (oldest >= hold) shed(id, x0, y0, x1, y1, area, weight, peak);
+  }
+
+  if (anyThin) {                                   // thin film does not fall, it just thins away in the light
+    const img = tiny2d.createImageData(LW, LH), d = img.data;
+    for (let c = 0; c < n; c++) {
+      if (fate[lab[c]] !== 1) continue;
+      const x = c % LW, y = (c - x) / LW;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx >= 0 && yy >= 0 && xx < LW && yy < LH) d[(yy * LW + xx) * 4 + 3] = 255;
+      }
+    }
+    tiny2d.putImageData(img, 0, 0);
+    cctx.globalCompositeOperation = 'copy';
+    cctx.drawImage(tiny, 0, 0, FW, FH);
+    cctx.globalCompositeOperation = 'destination-out';
+    cctx.drawImage(guard, 0, 0);
+    fctx.globalCompositeOperation = 'destination-out';
+    fctx.globalAlpha = 0.3;
+    fctx.drawImage(cut, 0, 0);
+    fctx.globalAlpha = 1;
+    fctx.globalCompositeOperation = 'source-over';
+  }
+}
+
+function shed(id, x0, y0, x1, y1, area, weight, peak) {
+  x0 = Math.max(0, x0 - 2); y0 = Math.max(0, y0 - 2);
+  x1 = Math.min(LW - 1, x1 + 2); y1 = Math.min(LH - 1, y1 + 2);
+  const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+  const img = tiny2d.createImageData(cw, ch), d = img.data;
+  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {    // the patch, widened by one cell
+    let inside = false;
+    for (let dy = -1; dy <= 1 && !inside; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = x + x0 + dx, yy = y + y0 + dy;
+      if (xx >= 0 && yy >= 0 && xx < LW && yy < LH && lab[yy * LW + xx] === id) { inside = true; break; }
+    }
+    if (inside) d[(y * cw + x) * 4 + 3] = 255;
+  }
+  tiny2d.putImageData(img, 0, 0);
+
+  const fx = x0 * 4, fy = y0 * 4, fw = cw * 4, fh = ch * 4;
+  cctx.globalCompositeOperation = 'copy';
+  cctx.drawImage(tiny, 0, 0, cw, ch, 0, 0, fw, fh);              // its outline at full size, soft-edged
+  cctx.globalCompositeOperation = 'destination-out';
+  cctx.drawImage(guard, fx, fy, fw, fh, 0, 0, fw, fh);           // minus whatever is still in shadow
+
+  const cv = mk(fw, fh), c = cv.getContext('2d');                // the piece itself, lifted off the wall
+  c.drawImage(film, fx, fy, fw, fh, 0, 0, fw, fh);
+  c.globalCompositeOperation = 'destination-in';
+  c.drawImage(cut, 0, 0, fw, fh, 0, 0, fw, fh);
+  fctx.globalCompositeOperation = 'destination-out';
+  fctx.drawImage(cut, 0, 0, fw, fh, fx, fy, fw, fh);
+  fctx.globalCompositeOperation = 'source-over';
+
+  const k = Kit.clamp((peak / 255 - 0.2) / 0.6, 0, 1);           // how dark it is, so how heavy
+  const loose = 1 / (1 + area / 70);                             // big sheets do not flutter
+  flakes.push({
+    cv, x: ((fx + fw / 2) * 2 - W / 2) / U, y: (H / 2 - (fy + fh / 2) * 2) / U, w: fw * 2 / U, h: fh * 2 / U,
+    vy: 0, vt: Kit.lerp(0.25, 1.2, k * k), g: Kit.lerp(1.3, 3.4, k),
+    sway: Kit.lerp(0.10, 0.015, k) * loose, tilt: Kit.lerp(0.42, 0.05, k) * loose * (Kit.rand() < 0.5 ? -1 : 1),
+    wf: Kit.range(1.6, 2.8), ph: Kit.range(0, TAU), age: 0, given: 0,
+    mass: weight * (8 / U) * (8 / U) * DENSITY,
+  });
+}
+
+/* ---------- falling, and the heap ---------- */
+const hgt = new Float32Array(NCOL), strata = [];
+let massSince = 0, lastStratum = 0;
+const colOf = (x) => Kit.clamp(Math.round((x + XR) / DXC), 0, NCOL - 1);
+function addToHeap(x, w, m) {
+  const a = colOf(x - w / 2), b = colOf(x + w / 2), n = b - a + 1;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += 0.5 - 0.5 * Math.cos(TAU * (i + 0.5) / n);
+  for (let i = 0; i < n; i++) hgt[a + i] += m * (0.5 - 0.5 * Math.cos(TAU * (i + 0.5) / n)) / (sum * DXC);
+  massSince += m;
+}
+function moveFlakes(dt) {
+  for (let i = flakes.length - 1; i >= 0; i--) {
+    const f = flakes[i];
+    f.age += dt;
+    const top = FLOOR_Y + hgt[colOf(f.x)];
+    const sinking = f.y - f.h / 2 < top;
+    f.vy += ((sinking ? 0.45 : 1) * f.vt - f.vy) * Math.min(1, dt * f.g);
+    const dy = f.vy * dt;
+    f.y -= dy;
+    if (!sinking) f.x += f.sway * f.wf * Math.cos(f.ph + f.age * f.wf) * dt;
+    f.rot = f.tilt * Math.sin(f.ph + f.age * f.wf) * Math.min(1, f.age * 2);
+    if (sinking) {                                 // it hands its weight to the heap as it goes under
+      const part = Math.min(1 - f.given, dy / f.h);
+      addToHeap(f.x, f.w, f.mass * part);
+      f.given += part;
+    }
+    if (f.y + f.h / 2 < top || f.given >= 1) flakes.splice(i, 1);
+  }
+}
+function heap(dt) {
+  const keep = Math.exp(-dt / 28);                 // it packs down under its own weight
+  for (let i = 0; i < NCOL; i++) hgt[i] *= keep;
+  for (const s of strata) for (let i = 0; i < NCOL; i++) s[i] *= keep;
+  const lim = 0.9 * DXC;                           // and slumps if too steep
+  for (let pass = 0; pass < 4; pass++) {
+    for (let i = 0; i < NCOL - 1; i++) {
+      const d = hgt[i] - hgt[i + 1];
+      if (d > lim) { const m = (d - lim) * 0.25; hgt[i] -= m; hgt[i + 1] += m; }
+      else if (d < -lim) { const m = (-d - lim) * 0.25; hgt[i] += m; hgt[i + 1] -= m; }
+    }
+  }
+  if (massSince > 0.003 && time - lastStratum > 0.7) {
+    strata.push(hgt.slice());
+    if (strata.length > 20) strata.shift();
+    massSince = 0; lastStratum = time;
+  }
+}
+
+/* ---------- one step of the world ---------- */
+let sinceSettle = 0, sinceRel = 0;
+function step(dt) {
+  time += dt;
+  clock = (clock + dt) % (DAY + NIGHT);
+  sun();
+  scene(time);
+  sinceSettle += dt;
+  if (sinceSettle >= 0.05) {                       // twenty times a second is plenty for soot
+    drawShadows(mctx, 0);
+    settle(1 - Math.exp(-sinceSettle / SETTLE));
+    sinceSettle = 0;
+  }
+  sinceRel += dt;
+  if (sinceRel >= REL) { release(sinceRel); sinceRel = 0; }
+  moveFlakes(dt);
+  heap(dt);
+}
+
+/* ---------- picture ---------- */
+function shade(name) {
+  const c = COL[name], k = 0.84 * dark;
+  return `rgb(${Math.round(Kit.lerp(c[0], NIGHT_RGB[0], k))},${Math.round(Kit.lerp(c[1], NIGHT_RGB[1], k))},${Math.round(Kit.lerp(c[2], NIGHT_RGB[2], k))})`;
+}
+let cursorHidden = false, lit = null, litAt = -9;
+function draw() {
+  if (handUp() !== cursorHidden) {                 // the paper disc stands in for the pointer
+    cursorHidden = !cursorHidden;
+    S.canvas.style.cursor = cursorHidden ? 'none' : '';
+  }
+  // The wall in this hour's light. The light changes slowly, so the tinted wall is repainted about once a
+  // second and copied in between, which saves a full-screen blend on every frame.
+  if (!lit || lit.width !== W || lit.height !== H || Math.abs(time - litAt) > 1.2) {
+    if (!lit || lit.width !== W || lit.height !== H) { lit = mk(W, H); }
+    const l = lit.getContext('2d');
+    l.globalCompositeOperation = 'source-over';
+    l.drawImage(wall, 0, 0);
+    l.globalCompositeOperation = 'multiply';
+    l.fillStyle = tint(); l.fillRect(0, 0, W, H);
+    litAt = time;
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.drawImage(lit, 0, 0);
+  ctx.globalAlpha = 0.96;
+  ctx.drawImage(film, 0, 0, FW * 2, FH * 2);
+  ctx.globalAlpha = 1;
+
+  ctx.setTransform(U, 0, 0, -U, W / 2, H / 2);     // world units from here on
+  for (const f of flakes) {
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.rotate(f.rot);
+    ctx.scale(1 - 0.45 * Math.abs(f.rot), -1);
+    ctx.drawImage(f.cv, -f.w / 2, -f.h / 2, f.w, f.h);
+    ctx.restore();
+  }
+
+  // floor
+  const k = 0.86 * dark;
+  const fl = ctx.createLinearGradient(0, FLOOR_Y, 0, -1);
+  const mixc = (r, g, b) => `rgb(${Math.round(Kit.lerp(r, NIGHT_RGB[0], k))},${Math.round(Kit.lerp(g, NIGHT_RGB[1], k))},${Math.round(Kit.lerp(b, NIGHT_RGB[2], k))})`;
+  fl.addColorStop(0, mixc(134, 117, 100)); fl.addColorStop(1, mixc(96, 83, 71));
+  ctx.fillStyle = fl; ctx.fillRect(-A - 0.1, -1.1, 2 * A + 0.2, FLOOR_Y + 1.1);
+  ctx.fillStyle = mixc(160, 142, 122); ctx.fillRect(-A - 0.1, FLOOR_Y - 0.006, 2 * A + 0.2, 0.006);
+
+  // the heap, with a line for each layer that landed
+  const i0 = colOf(-A - 0.05), i1 = colOf(A + 0.05);
+  ctx.beginPath();
+  ctx.moveTo(-XR + i0 * DXC, FLOOR_Y - 0.004);
+  for (let i = i0; i <= i1; i++) ctx.lineTo(-XR + i * DXC, FLOOR_Y + hgt[i]);
+  ctx.lineTo(-XR + i1 * DXC, FLOOR_Y - 0.004);
+  ctx.closePath();
+  ctx.fillStyle = FILM; ctx.fill();
+  ctx.lineWidth = 0.0022; ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(128,134,190,0.24)';
+  for (const s of strata) {
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) {
+      const y = FLOOR_Y + Math.min(s[i], hgt[i]);
+      if (i === i0) ctx.moveTo(-XR + i * DXC, y); else ctx.lineTo(-XR + i * DXC, y);
+    }
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(150,156,214,0.4)';
+  ctx.beginPath();
+  for (let i = i0; i <= i1; i++) {
+    if (i === i0) ctx.moveTo(-XR + i * DXC, FLOOR_Y + hgt[i]); else ctx.lineTo(-XR + i * DXC, FLOOR_Y + hgt[i]);
+  }
+  ctx.stroke();
+
+  // the objects themselves, nearest last
+  ctx.lineCap = ctx.lineJoin = 'round';
+  const order = parts.slice().sort((a, b) => a.z - b.z);
+  for (const p of order) {
+    trace(ctx, p, 0, 0);
+    if (p.kind === 'poly') {
+      ctx.fillStyle = shade(p.col); ctx.fill();
+      ctx.strokeStyle = 'rgba(20,18,30,0.4)'; ctx.lineWidth = 0.003; ctx.stroke();
+    } else {
+      ctx.strokeStyle = shade(p.col); ctx.lineWidth = p.w; ctx.stroke();
+    }
+  }
+}
+
+/* ---------- you ---------- */
+function pointer(e) {
+  user.x = (e.clientX - innerWidth / 2) / (innerHeight / 2);
+  user.y = -(e.clientY - innerHeight / 2) / (innerHeight / 2);
+  user.at = performance.now();
+}
+addEventListener('pointermove', pointer);
+addEventListener('pointerdown', (e) => {
+  pointer(e);
+  if (clock >= DAY) clock = DAY + NIGHT - 0.02;   // already night: bring the dawn
+  else if (clock > DAWN) clock = DAY;             // day: put out the light
+});
+
+layout();
+S.onResize = layout;
+sun();
+scene(0);
+
+Kit.caption({
+  title: 'Shadowfall',
+  premise: 'Shadow is a substance. It settles like soot wherever the light is blocked, ' +
+           'and when the light comes back it lets go and falls.',
+  keys: 'move: your hand has a shadow too  ·  click: put out the light',
+  ink: true,
+  shy: true,
+});
+
+Kit.run({ step, draw });
+</script>
+</body>
+</html>

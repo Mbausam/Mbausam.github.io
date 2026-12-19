@@ -1,0 +1,713 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lightwake</title>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+'use strict';
+/*
+  LIGHTWAKE
+
+  Premise: the world of Slow Light, but you carry the lamp. Light still crawls, each
+  colour at its own speed, so the lamp can be moved faster than its own light. When
+  it is, the light it gives off piles up behind it into a wake, the way sound piles
+  up behind a jet. There are three wakes, because there are three speeds of light.
+
+  The lamp's last ten seconds are kept as 512 positions. For every pixel and every
+  colour the shader looks for each past moment whose light is arriving right now:
+
+      c * age  =  | pixel - lamp(age) |
+
+  A slow lamp gives one answer. A lamp that outran its light gives three or more:
+  the pixel sees the lamp in several places at once. Where two answers merge, the
+  light from a whole stretch of path arrives together. That bright edge is the wake.
+
+  Making that fast enough for a laptop:
+    - the path is cut into runs of 64 and of 16 positions, each summed up as the
+      straight line it roughly followed, so most of the past is dismissed at once
+    - a run in which the lamp stood still or moved steadily is solved outright (it is
+      a quadratic); only runs where it turned or changed speed are searched step by step
+    - the three colours share one search
+    - the light is drawn into a smaller picture (Kit.pace picks how small, from the
+      real frame rate) and laid under paving and pillars that were drawn once, sharp
+
+  P  afterglow: wherever the lamp outruns a colour of its light, the paving is left
+     glowing in that colour for a while, in a strip as wide as that colour's wake is
+     just behind the lamp. Barely faster than red light paints red; faster than green
+     as well paints yellow; faster than all three paints white with a blue edge.
+  A  sound: each colour is also a note. You listen from the small ring in the middle
+     of the floor and hear each note as its light arrives there: late, and bent in
+     pitch by the lamp's motion. Red bends most, because red light is slowest.
+*/
+
+const TAU = Math.PI * 2;
+const NP = 12;                 // most pillars there can be
+const N = 512;                 // remembered lamp positions
+const DT = 1 / 50;             // seconds between them
+const C = [0.45, 0.63, 0.90];  // speed of red, green, blue light (half-screens per second)
+const VMAX = 2.3;              // the fastest the lamp can be carried
+const SOFT = 0.08;              // widest a shadow's soft edge may get
+const STEADY = 0.0015;         // how far a run may stray from a straight, even line and still be solved outright
+const BRUSH = 0.35;            // the afterglow marks a strip as wide as the wake is this far behind the lamp
+
+// The ear in the middle of the floor hears by the same rules the picture is drawn with.
+const EAR = [0, 0];
+const LINGERS = true;          // light from before memory began is still on its way (in Heavy Light it has all landed)
+const gapAt = (c, age, dx, dy) => c * age - Math.hypot(dx, dy);        // dx, dy: ear minus where the lamp was
+const thinned = (c, age, dist) => 1 / (dist + 0.12);
+function clearPath(sx, sy, age, c) {           // 1 if nothing stands between that past lamp and the ear, 0 if a pillar does
+  const dx = EAR[0] - sx, dy = EAR[1] - sy, r = Math.hypot(dx, dy) || 1e-6;
+  let vis = 1;
+  for (const q of pillars) {
+    const qx = q.x - sx, qy = q.y - sy, along = (qx * dx + qy * dy) / r;
+    if (along < -q.R || along > r + q.R) continue;
+    const a = Kit.clamp(along, 0, r), dist = Math.hypot(qx - dx / r * a, qy - dy / r * a);
+    const soft = Math.min(0.004 + 0.010 * (r - a) / Math.max(a, 0.05), SOFT);
+    vis *= 1 - Math.min(1 - Kit.smooth(q.R - soft, q.R + soft, dist), q.R / soft);
+  }
+  return vis;
+}
+
+const S = Kit.stage({ gl: true, maxDpr: 1.5 });
+const gl = S.gl;
+
+const VERT = `#version 300 es
+in vec2 a;
+void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
+
+/* ---- pass 1: how much red, green and blue light is at each point right now ---- */
+const LIGHT = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+#define NP ${NP}
+#define N ${N}
+uniform vec2  u_res;
+uniform float u_age0;        // seconds since the newest remembered position
+uniform vec3  u_c;           // speed of light: red, green, blue
+uniform vec2  u_lamp;        // the lamp now
+uniform vec3  u_flash;       // how long ago each of the last three flashes was
+uniform float u_on;          // how long the lamp has been lit
+uniform float u_plain;       // 1 when it has burned evenly for as long as any light on screen has been travelling
+uniform vec4  u_pil[NP];     // pillars: x, y, radius, radius + widest penumbra
+uniform int   u_np;          // how many of them are real
+uniform sampler2D u_hist;    // where the lamp was: x, y (newest first, DT apart)
+uniform sampler2D u_node;    // per run of 16 (0..31) and of 64 (32..39), two texels: its two ends (newest xy, oldest xy),
+                             // then how far the path strays from the straight line between them, and 1 if steady
+out vec4 frag;
+
+const float DT     = ${DT};
+const float LAMP_R = 0.010;   // lamp size: sets how fast shadows soften
+const float R0     = 0.12;
+const float BEAM   = 7.0;     // cap on how much light can pile up
+const float SOFT   = ${SOFT};    // widest a shadow's soft edge may get
+float px;
+
+// how brightly the lamp was burning that long ago
+float power(float age) {
+  if (u_plain > 0.5) return 1.0;
+  vec3 x = (u_flash - age) / 0.045;
+  return smoothstep(0.0, 0.04, u_on - age) * (1.0 + 6.0 * dot(exp(-x * x), vec3(1.0)));
+}
+
+// light reaching p from one past position of the lamp, unless a pillar is in the way
+float image(vec2 p, vec2 s, float strength) {
+  vec2 d = p - s;
+  float r2 = max(dot(d, d), 1e-8), inv = inversesqrt(r2), r = r2 * inv;
+  vec2 dh = d * inv;
+  float vis = 1.0;
+  for (int i = 0; i < u_np; i++) {
+    vec4 o = u_pil[i];
+    vec2 q = o.xy - s;
+    if (abs(q.x * dh.y - q.y * dh.x) > o.w) continue;         // the ray passes well clear of it (nearly always)
+    float along = dot(q, dh);
+    if (along < -o.z || along > r + o.z) continue;             // it is behind the lamp, or beyond the pixel
+    float a = clamp(along, 0.0, r);
+    float soft = min(1.5 * px + LAMP_R * (r - a) / max(a, 0.05), SOFT);
+    float dist = length(q - dh * a);
+    float blocked = 1.0 - smoothstep(o.z - soft, o.z + soft, dist);
+    vis *= 1.0 - min(blocked, o.z / soft);
+  }
+  return strength * vis / (r + R0);
+}
+
+vec2 past(int j) { return texelFetch(u_hist, ivec2(clamp(j, 0, N - 1), 0), 0).xy; }
+
+// For each colour: could any moment of a run be lighting p? The run went from ab.zw (age a1) to ab.xy (age a0),
+// never straying more than dev from an even straight line. Along such a line the gap (c * age - distance) is
+// lowest at one end, and can bulge above the higher end by at most length^2 / (8 * nearest distance).
+vec3 reaches(vec2 p, vec3 c, vec4 ab, float dev, float a0, float a1) {
+  vec2 e = ab.zw - ab.xy, d0 = p - ab.xy, d1 = p - ab.zw;
+  float ee = dot(e, e);
+  float near = max(length(d0 - e * clamp(dot(d0, e) / max(ee, 1e-9), 0.0, 1.0)), 1e-3);
+  vec3 g0 = c * a0 - length(d0), g1 = c * a1 - length(d1);
+  return step(min(g0, g1), vec3(dev)) * step(vec3(-dev), max(g0, g1) + ee / (8.0 * near));
+}
+
+// A run in which the lamp moved evenly from s1 (age a0 + T) to s0 (age a0).
+// |p - s(t)| = c (a0 + t) is then a quadratic in t, so the arriving moments come straight out.
+void steady(vec2 p, vec2 s0, vec2 s1, float a0, float T, vec3 c, vec3 want, inout vec3 sum) {
+  vec2 u = (s1 - s0) / T, D0 = p - s0;
+  float uu = dot(u, u), Du = dot(D0, u), DD = dot(D0, D0);
+  for (int k = 0; k < 3; k++) {
+    if (want[k] == 0.0) continue;
+    float cc = c[k] * c[k];
+    float A = uu - cc, B = -2.0 * (Du + cc * a0), Q = DD - cc * a0 * a0;
+    vec2 t = vec2(-1.0);
+    if (abs(A) < 1e-5 * cc) t.x = -Q / B;
+    else {
+      float disc = B * B - 4.0 * A * Q;
+      if (disc < 0.0) continue;
+      float h = -0.5 * (B + (B < 0.0 ? -1.0 : 1.0) * sqrt(disc));
+      t = vec2(h / A, abs(h) > 0.0 ? Q / h : -1.0);
+    }
+    for (int n = 0; n < 2; n++) {
+      float tn = t[n];
+      if (tn < 0.0 || tn >= T) continue;
+      vec2 D = D0 - u * tn;
+      float beam = min(c[k] / max(abs(c[k] + dot(D, u) / max(length(D), 1e-5)), 1e-5), BEAM);
+      sum[k] += image(p, s0 + u * tn, power(a0 + tn) * beam);
+    }
+  }
+}
+
+void main() {
+  vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (0.5 * u_res.y);
+  px = 2.0 / u_res.y;
+  vec3 c = u_c, sum = vec3(0.0);
+
+  // light younger than the newest remembered position: only pixels right beside the lamp can have any
+  vec2 newest = past(0);
+  if (length(p - u_lamp) < c.z * u_age0 + length(u_lamp - newest) + 1e-3)
+    steady(p, u_lamp, newest, 0.0, max(u_age0, 1e-4), c, vec3(1.0), sum);
+
+  for (int B = 0; B < 8; B++) {
+    vec4 ends = texelFetch(u_node, ivec2(64 + 2 * B, 0), 0), kind = texelFetch(u_node, ivec2(65 + 2 * B, 0), 0);
+    float a0 = u_age0 + float(B * 64) * DT;
+    vec3 mB = reaches(p, c, ends, kind.x, a0, a0 + 64.0 * DT);
+    if (mB.x + mB.y + mB.z == 0.0) continue;
+    if (kind.y > 0.5) { steady(p, ends.xy, ends.zw, a0, 64.0 * DT, c, mB, sum); continue; }
+    for (int b = B * 4; b < B * 4 + 4; b++) {
+      ends = texelFetch(u_node, ivec2(2 * b, 0), 0); kind = texelFetch(u_node, ivec2(2 * b + 1, 0), 0);
+      float b0 = u_age0 + float(b * 16) * DT;
+      vec3 mb = reaches(p, c, ends, kind.x, b0, b0 + 16.0 * DT);
+      if (mb.x + mb.y + mb.z == 0.0) continue;
+      if (kind.y > 0.5) { steady(p, ends.xy, ends.zw, b0, 16.0 * DT, c, mb, sum); continue; }
+
+      // the lamp was turning or changing speed here: step through it
+      // gap = c * age - distance: negative while that moment's light has not reached p, positive once it has passed
+      int j0 = b * 16;
+      vec2 ha = past(j0), hb;
+      vec3 gm = c * (b0 - DT) - length(p - past(j0 - 1));
+      vec3 ga = c * b0 - length(p - ha);
+      for (int j = j0; j < j0 + 16; j++) {
+        hb = past(j + 1);
+        float ageA = u_age0 + float(j) * DT;
+        vec3 gb = c * (ageA + DT) - length(p - hb);
+        bvec3 cross = notEqual(lessThan(ga, vec3(0.0)), lessThan(gb, vec3(0.0)));
+        if (any(cross)) {                                        // light from in between is arriving now
+          vec3 gc = c * (ageA + 2.0 * DT) - length(p - past(j + 2));
+          for (int k = 0; k < 3; k++) {
+            if (!cross[k]) continue;
+            float f = ga[k] / (ga[k] - gb[k]);
+            float slope = mix(0.5 * (gb[k] - gm[k]), 0.5 * (gc[k] - ga[k]), f);
+            float beam = 1.0 / max(abs(slope) / (c[k] * DT), 1.0 / BEAM);
+            sum[k] += image(p, mix(ha, hb, f), power(ageA + f * DT) * beam);
+          }
+        }
+        gm = ga; ga = gb; ha = hb;
+      }
+    }
+  }
+
+  // older than memory: the lamp is taken to have stood where memory begins
+  vec2 first = past(N - 1);
+  vec3 age = length(p - first) / c;
+  for (int k = 0; k < 3; k++) {
+    if (age[k] >= u_age0 + float(N) * DT) sum[k] += image(p, first, power(age[k]));
+  }
+
+  frag = vec4(sqrt(1.0 - exp(-0.7 * sum)), 1.0);    // square root: keeps the dark end smooth in 8 bits
+}`;
+
+/* ---- afterglow: what the paving already holds, fading a little, plus a stroke along the lamp's last step ---- */
+const GLOW = `#version 300 es
+precision highp float;
+uniform vec2  u_res;
+uniform vec2  u_from, u_to;   // where the lamp was a frame ago, and is now
+uniform vec3  u_wide;         // half-width of the strip each colour marks
+uniform vec3  u_mark;         // how strongly each colour marks right now (0 unless the lamp is outrunning it)
+uniform float u_fade;
+uniform sampler2D u_prev;
+out vec4 frag;
+void main() {
+  vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (0.5 * u_res.y);
+  vec2 e = u_to - u_from, d0 = p - u_from;
+  float d = length(d0 - e * clamp(dot(d0, e) / max(dot(e, e), 1e-9), 0.0, 1.0));
+  vec3 f = clamp(1.0 - d * d / (u_wide * u_wide), 0.0, 1.0);
+  // keep the brighter of the old glow and the new stroke: adding would bead wherever two frames' strokes overlap
+  frag = vec4(max(texture(u_prev, gl_FragCoord.xy / u_res).rgb - u_fade, u_mark * f * f), 1.0);
+}`;
+
+/* ---- the paving and the pillars: they never change, so they are drawn once ---- */
+const SCENE = `#version 300 es
+precision highp float;
+#define NP ${NP}
+uniform vec2  u_res;
+uniform vec4  u_pil[NP];
+uniform int   u_np;
+out vec4 frag;   // rgb: how much light the floor here reflects.  a: glow that is there regardless (pillar tops), x4
+
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+void main() {
+  vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (0.5 * u_res.y);
+  float px = 2.0 / u_res.y;
+  const float H = 0.23;
+  float row = floor(p.y / H);
+  float w = H * (1.5 + 0.9 * hash(vec2(row, 7.3)));
+  float x = p.x + 9.0 + w * hash(vec2(row, 3.1));
+  float cell = floor(x / w);
+  vec2 f = vec2(x - cell * w, p.y - row * H);
+  float edge = min(min(f.x, w - f.x), min(f.y, H - f.y));
+  float tone = 0.80 + 0.20 * hash(vec2(cell, row));
+  vec3 stone = mix(vec3(0.88, 0.87, 0.84), vec3(0.96, 0.89, 0.77), hash(vec2(row, cell) + 0.5)) * tone;
+  vec3 floorTone = stone * (0.62 + 0.38 * smoothstep(0.0, 0.003 + 1.5 * px, edge));
+  float glow = 0.0;
+  for (int i = 0; i < u_np; i++) {     // pillars, seen from above: their tops are out of the lamp's reach
+    vec4 o = u_pil[i];
+    float dd = length(p - o.xy) - o.z;
+    float m = smoothstep(px, -px, dd);
+    floorTone *= 1.0 - m;
+    glow = mix(glow, 0.055 * (1.0 + 0.9 * smoothstep(-o.z, 0.0, dd)), m);
+    glow += 0.035 * smoothstep(2.5 * px, 0.0, abs(dd + 1.5 * px));
+  }
+  frag = vec4(floorTone, glow * 4.0);
+}`;
+
+/* ---- pass 2: the light, the scene and the lamp put together at full resolution ---- */
+const SHOW = `#version 300 es
+precision highp float;
+uniform vec2  u_res;
+uniform vec3  u_lamp;        // x, y, power now
+uniform float u_soften;      // how much to soften the light picture (more, the smaller it was drawn)
+uniform float u_paint;       // 1 while the afterglow is switched on
+uniform vec3  u_ear;         // where the sound is heard from, and 1 while sound is on
+uniform sampler2D u_light;
+uniform sampler2D u_scene;
+uniform sampler2D u_glow;
+out vec4 frag;
+
+float grain(vec2 f) {
+  uvec2 q = uvec2(f);
+  uint h = q.x * 1597334677u ^ q.y * 3812015801u;
+  h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+  return float(h) / 4294967295.0;
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / u_res;
+  vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (0.5 * u_res.y);
+  float px = 2.0 / u_res.y;
+  vec2 t = u_soften / vec2(textureSize(u_light, 0));
+  vec3 e = 0.25 * (texture(u_light, uv + vec2(t.x, 0.33 * t.y)).rgb + texture(u_light, uv + vec2(-0.33 * t.x, t.y)).rgb +
+                   texture(u_light, uv - vec2(t.x, 0.33 * t.y)).rgb + texture(u_light, uv + vec2(0.33 * t.x, -t.y)).rgb);
+  vec4 s = texture(u_scene, uv);
+  vec3 col = s.rgb * (vec3(0.016, 0.020, 0.032) + e * e) + s.a * 0.25 * vec3(0.73, 0.78, 1.0);
+  if (u_paint > 0.5) {                           // the paving still glowing where the lamp outran its light
+    vec3 g = 0.25 * (texture(u_glow, uv + vec2(t.x, 0.33 * t.y)).rgb + texture(u_glow, uv + vec2(-0.33 * t.x, t.y)).rgb +
+                     texture(u_glow, uv - vec2(t.x, 0.33 * t.y)).rgb + texture(u_glow, uv + vec2(0.33 * t.x, -t.y)).rgb);
+    col += s.rgb * g * g * 1.15;
+  }
+  if (u_ear.z > 0.5) {                           // a small ring: where you are listening from
+    float de = length(p - u_ear.xy);
+    col += vec3(0.55, 0.60, 0.70) * (0.55 * smoothstep(1.5 * px, 0.0, abs(de - 0.030)) + 0.7 * smoothstep(0.006 + px, 0.006 - px, de));
+  }
+
+  // the lamp itself, shown where it is now
+  float dl = length(p - u_lamp.xy);
+  col += vec3(1.0, 0.90, 0.72) * min(u_lamp.z, 3.0) * 0.000055 / (dl * dl + 0.00022);
+  col = mix(col, vec3(1.0, 0.97, 0.90), smoothstep(0.011 + px, 0.011 - px, dl));
+
+  vec2 q = p * vec2(u_res.y / u_res.x, 1.0);
+  col *= 1.0 - 0.22 * dot(q, q);
+  col += (grain(gl_FragCoord.xy) - 0.5) * 0.014;
+  frag = vec4(col, 1.0);
+}`;
+
+function program(fragSrc) {
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, fragSrc]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(prog, sh);
+  }
+  gl.bindAttribLocation(prog, 0, 'a');
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  const where = {};
+  return { use() { gl.useProgram(prog); }, at: (n) => where[n] || (where[n] = gl.getUniformLocation(prog, n)) };
+}
+const lightPass = program(LIGHT), glowPass = program(GLOW), scenePass = program(SCENE), showPass = program(SHOW);
+
+gl.bindVertexArray(gl.createVertexArray());
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+function dataTexture(unit, width, internal) {
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texStorage2D(gl.TEXTURE_2D, 1, internal, width, 1);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+dataTexture(0, N, gl.RG32F);           // unit 0: the lamp's memory
+dataTexture(1, 80, gl.RGBA32F);        // unit 1: the runs it is cut into
+const lightPicture = Kit.target(gl);       // unit 2: the light, drawn small
+const scenePicture = Kit.target(gl);       // unit 4: paving and pillars, drawn once
+const glow = [Kit.target(gl), Kit.target(gl)];   // unit 5: the afterglow (two, taking turns: each frame reads one and draws the other)
+glow[0].begin(2, 2, 5); glow[0].end();
+const pacer = Kit.pace({ start: 0.5 });
+
+/* ---- the place: a few stone pillars, laid out one of three ways ---- */
+const pillars = [];
+const addPillar = (x, y, R) => { if (pillars.length < NP) pillars.push({ x, y, R }); };
+const layout = Kit.query.has('plan') ? (Kit.num('plan', 0) | 0) : Kit.irange(0, 2);
+if (layout === 0) {                              // a ring of standing stones with one missing, and a horseshoe inside
+  const n = 9, turn = Kit.range(0, TAU), missing = Kit.irange(0, n - 1);
+  for (let i = 0; i < n; i++) {
+    if (i === missing) continue;
+    const a = turn + i / n * TAU;
+    addPillar(0.68 * Math.cos(a), 0.68 * Math.sin(a), Kit.range(0.040, 0.062));
+  }
+  const open = turn + missing / n * TAU;
+  for (let i = 0; i < 3; i++) {
+    const a = open + Math.PI + (i - 1) * 0.62;
+    addPillar(0.33 * Math.cos(a), 0.33 * Math.sin(a), Kit.range(0.028, 0.042));
+  }
+} else if (layout === 1) {                       // a colonnade
+  for (let i = 0; i < 6; i++) {
+    addPillar(-1.2 + 0.48 * i, 0.38, 0.05);
+    addPillar(-1.2 + 0.48 * i, -0.38, 0.05);
+  }
+} else {                                         // scattered
+  for (let tries = 0; tries < 4000 && pillars.length < 11; tries++) {
+    const x = Kit.range(-1.45, 1.45), y = Kit.range(-0.8, 0.8), R = Kit.range(0.03, 0.075);
+    if (Math.hypot(x, y) < 0.2) continue;
+    if (pillars.some((q) => Math.hypot(x - q.x, y - q.y) < 0.4)) continue;
+    addPillar(x, y, R);
+  }
+}
+const pil = new Float32Array(NP * 4);
+pillars.forEach((q, i) => pil.set([q.x, q.y, q.R, q.R + SOFT], i * 4));
+for (const pass of [lightPass, scenePass]) {
+  pass.use();
+  gl.uniform4fv(pass.at('u_pil'), pil);
+  gl.uniform1i(pass.at('u_np'), pillars.length);
+}
+lightPass.use();
+gl.uniform1i(lightPass.at('u_hist'), 0);
+gl.uniform1i(lightPass.at('u_node'), 1);
+gl.uniform3fv(lightPass.at('u_c'), C);
+showPass.use();
+gl.uniform1i(showPass.at('u_light'), 2);
+gl.uniform1i(showPass.at('u_scene'), 4);
+gl.uniform1i(showPass.at('u_glow'), 5);
+glowPass.use();
+gl.uniform1i(glowPass.at('u_prev'), 5);
+
+/* ---- the lamp and its memory ---- */
+const lamp = { x: 0, y: 0, vx: 0, vy: 0 };
+const target = { x: 0, y: 0 };
+const ringX = new Float32Array(N), ringY = new Float32Array(N);
+let head = 0, sinceSample = 0, simT = 0;
+const flashes = [-99, -99, -99];
+let flashAt = 0;
+const flash = (when) => { flashes[flashAt++ % 3] = when; };
+function power(te) {
+  let p = 1;
+  for (const f of flashes) { const x = (te - f) / 0.045; p += 6 * Math.exp(-x * x); }
+  return p;
+}
+function remember(x, y) {
+  head = (head + 1) % N;
+  ringX[head] = x; ringY[head] = y;
+}
+
+/* ---- who is carrying it: you, or (left alone) a restless ghost ---- */
+const user = { x: 0, y: 0, at: -1e9 };
+function pointer(e) {
+  user.x = (e.clientX - innerWidth / 2) / (innerHeight / 2);
+  user.y = -(e.clientY - innerHeight / 2) / (innerHeight / 2);
+  user.at = performance.now();
+}
+addEventListener('pointermove', pointer);
+addEventListener('pointerdown', (e) => { pointer(e); flash(simT); });
+
+let auto = { mode: 'rest', until: 2.6, flashAt: -1 };
+let wasUser = false;
+function safePoint(minDist) {
+  const bx = Math.min(1.45, S.w / S.h - 0.18);
+  for (let n = 0; n < 80; n++) {
+    const x = Kit.range(-bx, bx), y = Kit.range(-0.8, 0.8);
+    if (Math.hypot(x - lamp.x, y - lamp.y) < minDist) continue;
+    if (pillars.some((q) => Math.hypot(x - q.x, y - q.y) < q.R + 0.1)) continue;
+    return [x, y];
+  }
+  return [0, 0];
+}
+function rest(t, seconds) {
+  auto = { mode: 'rest', until: t + seconds, flashAt: Kit.rand() < 0.3 ? t + 0.45 * seconds : -1 };
+}
+function nextMove() {
+  const u = Kit.rand();
+  if (u < 0.22 && pillars.length) {              // a fast loop round one pillar
+    const q = Kit.pick(pillars), R = q.R + Kit.range(0.16, 0.30), speed = Kit.range(1.1, 1.7);
+    auto = { mode: 'arc', cx: q.x, cy: q.y, R, a: Math.atan2(lamp.y - q.y, lamp.x - q.x),
+      w: (Kit.rand() < 0.5 ? -1 : 1) * speed / R, left: Kit.range(1.3, 2.6) * Math.PI, rest: Kit.range(2.0, 3.2) };
+    return;
+  }
+  let speed, pause, far;
+  if (u < 0.66) { speed = Kit.range(1.25, 2.1); pause = Kit.range(1.9, 3.2); far = 1.0; }       // a dash, faster than all three
+  else if (u < 0.86) { speed = Kit.range(0.68, 0.86); pause = Kit.range(1.2, 2.2); far = 0.7; } // faster than red and green only
+  else { speed = Kit.range(0.28, 0.38); pause = Kit.range(0.5, 1.0); far = 0.4; }               // a stroll
+  const [x, y] = safePoint(far);
+  auto = { mode: 'line', x0: target.x, y0: target.y, x1: x, y1: y, s: 0,
+    len: Math.max(1e-3, Math.hypot(x - target.x, y - target.y)), speed, rest: pause };
+}
+function ghost(t, dt) {
+  if (auto.mode === 'rest') {
+    if (auto.flashAt > 0 && t >= auto.flashAt) { flash(t); auto.flashAt = -1; }
+    if (t >= auto.until) nextMove();
+  } else if (auto.mode === 'line') {
+    auto.s += auto.speed * dt;
+    const f = Math.min(1, auto.s / auto.len);
+    target.x = auto.x0 + (auto.x1 - auto.x0) * f;
+    target.y = auto.y0 + (auto.y1 - auto.y0) * f;
+    if (f >= 1) rest(t, auto.rest);
+  } else {
+    const da = auto.w * dt;
+    auto.a += da; auto.left -= Math.abs(da);
+    target.x = auto.cx + auto.R * Math.cos(auto.a);
+    target.y = auto.cy + auto.R * Math.sin(auto.a);
+    if (auto.left <= 0) rest(t, auto.rest);
+  }
+}
+
+function move(dt) {
+  const byUser = !Kit.embed && performance.now() - user.at < 5000;
+  if (byUser) { target.x = user.x; target.y = user.y; }
+  else {
+    if (wasUser) { target.x = lamp.x; target.y = lamp.y; rest(simT, 1.4); }
+    ghost(simT, dt);
+  }
+  wasUser = byUser;
+
+  // the lamp follows its carrier like something heavy on a short lead, and has a top speed
+  const K = 14, x0 = lamp.x, y0 = lamp.y;
+  lamp.vx += (K * K * (target.x - lamp.x) - 2 * K * lamp.vx) * dt;
+  lamp.vy += (K * K * (target.y - lamp.y) - 2 * K * lamp.vy) * dt;
+  const sp = Math.hypot(lamp.vx, lamp.vy);
+  if (sp > VMAX) { lamp.vx *= VMAX / sp; lamp.vy *= VMAX / sp; }
+  else if (sp < 1e-4 && Math.hypot(target.x - lamp.x, target.y - lamp.y) < 1e-5) { lamp.vx = lamp.vy = 0; }   // truly at rest
+  lamp.x += lamp.vx * dt; lamp.y += lamp.vy * dt;
+  for (const q of pillars) {                     // it cannot pass through stone
+    const dx = lamp.x - q.x, dy = lamp.y - q.y, d = Math.hypot(dx, dy) || 1e-6, min = q.R + 0.028;
+    if (d < min) {
+      const nx = dx / d, ny = dy / d, vn = lamp.vx * nx + lamp.vy * ny;
+      lamp.x = q.x + nx * min; lamp.y = q.y + ny * min;
+      if (vn < 0) { lamp.vx -= vn * nx; lamp.vy -= vn * ny; }
+    }
+  }
+  const ax = S.w / S.h - 0.02;
+  lamp.x = Kit.clamp(lamp.x, -ax, ax); lamp.y = Kit.clamp(lamp.y, -0.98, 0.98);
+
+  simT += dt;
+  sinceSample += dt;
+  while (sinceSample >= DT) {
+    sinceSample -= DT;
+    const f = 1 - sinceSample / dt;
+    remember(x0 + (lamp.x - x0) * f, y0 + (lamp.y - y0) * f);
+  }
+}
+function step(dt) {
+  const n = Math.max(1, Math.ceil(dt * 120));
+  for (let i = 0; i < n; i++) move(dt / n);
+}
+
+/* ---- hand the memory to the shader, newest first, cut into runs ---- */
+const hist = new Float32Array(N * 2);
+const nodes = new Float32Array(80 * 4);
+function describeRun(first, count, at) {
+  const ia = 2 * Math.min(first, N - 1), ib = 2 * Math.min(first + count, N - 1);
+  const ax = hist[ia], ay = hist[ia + 1], bx = hist[ib], by = hist[ib + 1];
+  let stray = 0;                                 // furthest the path gets from an even straight line between its ends
+  for (let j = first + 1; j < first + count; j++) {
+    const i = 2 * Math.min(j, N - 1), f = (j - first) / count;
+    const ex = hist[i] - (ax + (bx - ax) * f), ey = hist[i + 1] - (ay + (by - ay) * f);
+    stray = Math.max(stray, ex * ex + ey * ey);
+  }
+  stray = Math.sqrt(stray);
+  nodes.set([ax, ay, bx, by, stray + 1e-4, stray < STEADY ? 1 : 0, 0, 0], at * 8);
+}
+function upload() {
+  for (let j = 0; j < N; j++) {
+    const i = (head - j + N) % N;
+    hist[j * 2] = ringX[i]; hist[j * 2 + 1] = ringY[i];
+  }
+  for (let b = 0; b < 32; b++) describeRun(b * 16, 16, b);
+  for (let b = 0; b < 8; b++) describeRun(b * 64, 64, 32 + b);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, N, 1, gl.RG, gl.FLOAT, hist);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 80, 1, gl.RGBA, gl.FLOAT, nodes);
+}
+
+/* ---- sound: each colour is also a note, heard from the ear ---- */
+// Every past moment whose light of colour k is passing the ear right now (oldest first, three at most):
+// how bright it is there, and how fast the lamp's clock seems to run from there (1 when the lamp is at rest).
+function arrivals(k) {
+  const c = C[k], found = [];
+  let gPrev = gapAt(c, 0, EAR[0] - lamp.x, EAR[1] - lamp.y), agePrev = 0, xPrev = lamp.x, yPrev = lamp.y;
+  for (let j = 0; j <= N; j++) {
+    const i = (head - Math.min(j, N - 1) + N) % N, age = sinceSample + j * DT, x = ringX[i], y = ringY[i];
+    const g = gapAt(c, age, EAR[0] - x, EAR[1] - y);
+    if ((gPrev < 0) !== (g < 0) && age > agePrev) {
+      const f = gPrev / (gPrev - g), a = Math.max(agePrev + (age - agePrev) * f, 1e-3);
+      const sx = xPrev + (x - xPrev) * f, sy = yPrev + (y - yPrev) * f;
+      const ratio = c * (age - agePrev) / (g - gPrev);
+      const lit = simT - a >= 0 ? power(simT - a) : 0;
+      found.push({ ratio, amp: lit * Math.min(Math.abs(ratio), 7) * clearPath(sx, sy, a, c) *
+        thinned(c, a, Math.hypot(EAR[0] - sx, EAR[1] - sy)) });
+    }
+    gPrev = g; agePrev = age; xPrev = x; yPrev = y;
+  }
+  if (LINGERS && gPrev < 0) {                    // older than memory: the lamp stood where memory begins
+    const d = Math.hypot(EAR[0] - xPrev, EAR[1] - yPrev), a = Math.max(d / c, 1e-3);
+    found.push({ ratio: 1, amp: (simT - a >= 0 ? power(simT - a) : 0) * clearPath(xPrev, yPrev, a, c) * thinned(c, a, d) });
+  }
+  return found.reverse().slice(0, 3);
+}
+const NOTES = [220.0, 329.63, 440.0];            // red, green, blue: A, E, A
+let voices = null, audioCtx = null;
+Kit.sound((ac, out) => {
+  const tone = ac.createBiquadFilter();
+  tone.type = 'lowpass'; tone.frequency.value = 3000; tone.Q.value = 0.4;
+  const room = Kit.reverb(ac, 2.6), wet = ac.createGain(), dry = ac.createGain();
+  wet.gain.value = 0.3; dry.gain.value = 0.8;
+  tone.connect(dry); dry.connect(out);
+  tone.connect(room); room.connect(wet); wet.connect(out);
+  const wave = ac.createPeriodicWave(new Float32Array([0, 0, 0, 0]), new Float32Array([0, 1, 0.2, 0.07]));
+  voices = NOTES.map((f) => [0, 1, 2].map(() => {   // three voices a colour: the ear can be hearing the lamp in three places
+    const osc = ac.createOscillator(), gain = ac.createGain();
+    osc.setPeriodicWave(wave); osc.frequency.value = f; gain.gain.value = 0;
+    osc.connect(gain); gain.connect(tone); osc.start();
+    return { osc, gain };
+  }));
+  audioCtx = ac;
+});
+function sing() {
+  const now = audioCtx.currentTime;
+  for (let k = 0; k < 3; k++) {
+    const heard = arrivals(k);
+    for (let v = 0; v < 3; v++) {
+      const { osc, gain } = voices[k][v], h = heard[v];
+      if (h) {
+        osc.frequency.setTargetAtTime(NOTES[k] * Kit.clamp(Math.abs(h.ratio), 0.25, 4), now, 0.025);
+        gain.gain.setTargetAtTime(0.085 * (1 - Math.exp(-0.7 * h.amp)), now, 0.03);
+      } else gain.gain.setTargetAtTime(0, now, 0.04);
+    }
+  }
+}
+
+/* ---- afterglow ---- */
+let paint = Kit.query.has('paint'), cur = 0, fadeDue = 0, wipe = true;
+const was = { x: lamp.x, y: lamp.y };             // where the lamp was a frame ago
+Kit.key('p', () => {
+  paint = !paint; wipe = true;
+  Kit.note(paint ? 'afterglow on' : 'afterglow off');
+});
+
+Kit.caption({
+  title: 'Lightwake',
+  premise: 'You are carrying the lamp. Light is slow here, each colour at its own speed, so you can ' +
+           'move faster than the light you give off. When you do, it piles up behind you into a wake.',
+  keys: 'move: carry the lamp  ·  click: flash  ·  P: afterglow  ·  A: sound',
+  shy: true,
+});
+
+Kit.run({
+  step,
+  draw(t, real) {
+    pacer.tick(real);
+    upload();
+
+    if (scenePicture.w !== S.w || scenePicture.h !== S.h) {       // first frame, or the window changed size
+      scenePicture.begin(S.w, S.h, 4);
+      scenePass.use();
+      gl.uniform2f(scenePass.at('u_res'), S.w, S.h);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      scenePicture.end();
+    }
+
+    lightPicture.begin(Math.max(2, Math.round(S.w * pacer.q)), Math.max(2, Math.round(S.h * pacer.q)), 2);
+    lightPass.use();
+    gl.uniform2f(lightPass.at('u_res'), lightPicture.w, lightPicture.h);
+    gl.uniform1f(lightPass.at('u_age0'), sinceSample);
+    gl.uniform2f(lightPass.at('u_lamp'), lamp.x, lamp.y);
+    gl.uniform3f(lightPass.at('u_flash'), simT - flashes[0], simT - flashes[1], simT - flashes[2]);
+    gl.uniform1f(lightPass.at('u_on'), simT);
+    gl.uniform1f(lightPass.at('u_plain'), simT > 14 && flashes.every((f) => simT - f > 14) ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    lightPicture.end();
+
+    if (paint && real > 0) {                       // mark the paving along this frame's step, and let old marks fade
+      const speed = Math.hypot(lamp.x - was.x, lamp.y - was.y) / real, wide = [0, 0, 0], mark = [0, 0, 0];
+      for (let k = 0; k < 3; k++) {                // a colour marks only while the lamp is outrunning it
+        wide[k] = Kit.clamp(BRUSH * C[k] / Math.sqrt(Math.max(speed * speed - C[k] * C[k], 1e-6)), 0.02, 0.3);
+        mark[k] = Kit.smooth(0, 0.25, speed / C[k] - 1);
+      }
+      fadeDue += Math.min(real * 60, 3);
+      glow[cur].begin(lightPicture.w, lightPicture.h, 5);         // what it held last frame, to read
+      glow[1 - cur].begin(lightPicture.w, lightPicture.h, 6);     // what it holds now, to draw
+      glowPass.use();
+      gl.uniform2f(glowPass.at('u_res'), lightPicture.w, lightPicture.h);
+      gl.uniform2f(glowPass.at('u_from'), was.x, was.y);
+      gl.uniform2f(glowPass.at('u_to'), lamp.x, lamp.y);
+      gl.uniform3fv(glowPass.at('u_wide'), wide);
+      gl.uniform3fv(glowPass.at('u_mark'), mark);
+      gl.uniform1f(glowPass.at('u_fade'), wipe ? 1 : fadeDue >= 3 ? 1 / 255 : 0);   // one step of 255 every third frame: about 13 s to fade out
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      glow[1 - cur].end();
+      if (fadeDue >= 3) fadeDue -= 3;
+      wipe = false;
+      cur = 1 - cur;
+      glow[cur].show(5);
+    }
+    was.x = lamp.x; was.y = lamp.y;
+    if (voices) sing();
+
+    gl.viewport(0, 0, S.w, S.h);
+    showPass.use();
+    gl.uniform2f(showPass.at('u_res'), S.w, S.h);
+    gl.uniform3f(showPass.at('u_lamp'), lamp.x, lamp.y, power(simT));
+    gl.uniform1f(showPass.at('u_soften'), Kit.clamp((1 - pacer.q) * 2, 0, 1) * 0.75);
+    gl.uniform1f(showPass.at('u_paint'), paint ? 1 : 0);
+    gl.uniform3f(showPass.at('u_ear'), EAR[0], EAR[1], voices && Kit.sounding ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  },
+});
+</script>
+</body>
+</html>

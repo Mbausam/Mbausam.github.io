@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slow Light</title>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+'use strict';
+/*
+  SLOW LIGHT
+
+  Premise: light crosses this page at walking pace, and every colour has its own
+  speed — red slowest, blue fastest. The page shows where the light *is* right now,
+  so each shadow is a record of where its planet *was* when that light went past.
+  White light with one colour missing is a coloured shadow: cyan where red has not
+  arrived, magenta for green, yellow for blue.
+
+  For every pixel, every lamp and every colour the shader:
+    1. solves the retarded time  t - tr = |p - lamp(tr)| / c      (Newton steps)
+    2. for each planet, finds the moment that light drew level with it and asks
+       whether the planet was in the way then (first-order closest approach).
+
+  That is costly, so the light is worked out in a smaller picture (Kit.pace picks how
+  small, from the real frame rate) and the ink (orbits, planets, lamps) is drawn
+  over it at full resolution.
+*/
+
+const S = Kit.stage({ gl: true, maxDpr: 1.5 });
+const gl = S.gl;
+const NO = 8;                                // occluders: 7 planets + 1 moon
+
+const VERT = `#version 300 es
+in vec2 a;
+void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
+
+/* ---- pass 1: how much red, green and blue light is at each point right now ---- */
+const LIGHT = `#version 300 es
+precision highp float;
+#define NO ${NO}
+uniform vec2  u_res;
+uniform float u_t;
+uniform vec3  u_c;          // speed of light for red, green, blue
+uniform vec4  u_oa[NO];     // orbit: radius, angular speed, phase, body radius
+uniform vec4  u_ob[NO];     // epicycle (moons): radius, angular speed, phase, -
+uniform vec2  u_now[NO];    // where each body is at this moment
+uniform float u_wB;         // brightness of the travelling lamp
+uniform float u_bx;         // half-width of its path
+uniform float u_blink[4];   // times at which the viewer blinked the sun
+out vec4 frag;
+
+const float LAMP_R = 0.0045;                 // lamp size: sets how fast shadows soften
+
+vec2 occ(int i, float t, out vec2 v) {
+  vec4 a = u_oa[i], b = u_ob[i];
+  float th = a.y * t + a.z;
+  vec2 c1 = vec2(cos(th), sin(th));
+  v = a.x * a.y * vec2(-c1.y, c1.x);
+  vec2 o = a.x * c1;
+  if (b.x != 0.0) {                               // a moon: add its circle round the planet
+    float ph = b.y * t + b.z;
+    vec2 c2 = vec2(cos(ph), sin(ph));
+    v += b.x * b.y * vec2(-c2.y, c2.x);
+    o += b.x * c2;
+  }
+  return o;
+}
+
+// lamp 0: the sun, wandering a little.  lamp 1: a lantern carried round a long loop.
+vec2 lamp(int l, float t, out vec2 v) {
+  if (l == 0) {
+    float a = 0.13 * t;
+    v = 0.13 * vec2(0.05 * cos(a), 0.07 * cos(2.0 * a));
+    return vec2(0.05 * sin(a), 0.035 * sin(2.0 * a));
+  }
+  float a = 0.19 * t + 2.4;
+  v = 0.19 * vec2(-u_bx * sin(a), 0.72 * cos(a));
+  return vec2(u_bx * cos(a), 0.72 * sin(a));
+}
+
+float dip(float x, float w) { x /= w; return exp(-0.5 * x * x); }
+
+// what the lamp was emitting at time t: steady light with brief blinks
+float emit(int l, float t) {
+  if (l == 0) {
+    float g = mod(t, 4.6);
+    float e = 1.0 - 0.90 * dip(g - 0.40, 0.030) - 0.55 * dip(g - 0.68, 0.030);
+    for (int i = 0; i < 4; i++) e *= 1.0 - 0.92 * dip(t - u_blink[i], 0.035);
+    return e;
+  }
+  return 1.0 - 0.7 * dip(mod(t, 1.3) - 0.65, 0.028);
+}
+
+void main() {
+  vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (0.5 * u_res.y);
+  float px = 2.0 / u_res.y;
+
+  vec3 I = vec3(0.0);
+  for (int l = 0; l < 2; l++) {
+    float wl = l == 0 ? 1.0 : u_wB;
+    float r0 = l == 0 ? 1.75 : 1.0;
+    for (int k = 0; k < 3; k++) {
+      float c = u_c[k];
+
+      // 1. when did the light now at p leave the lamp?
+      vec2 v;
+      vec2 s = lamp(l, u_t, v);
+      float tr = u_t - length(p - s) / c;
+      int steps = l == 0 ? 2 : 4;                   // the sun hardly moves; the lantern nearly keeps up with red
+      for (int n = 0; n < 4; n++) {
+        if (n >= steps) break;
+        s = lamp(l, tr, v);
+        vec2 d = p - s;
+        float r = max(length(d), 1e-4);
+        float f = u_t - tr - r / c;
+        float fp = -1.0 + dot(d, v) / (r * c);
+        tr -= f / fp;
+      }
+      s = lamp(l, tr, v);
+      vec2 d = p - s;
+      float r = max(length(d), 1e-4);
+      vec2 dh = d / r;
+      float doppler = min(1.0 / max(1.0 - dot(dh, v) / c, 0.05), 3.0);
+
+      // 2. was anything in its way?
+      float vis = 1.0;
+      float ls = length(s);
+      for (int i = 0; i < NO; i++) {
+        float R = u_oa[i].w;
+        // light that has not yet travelled as far as this planet's orbit cannot be in its shadow
+        if (r < abs(ls - u_oa[i].x) - u_ob[i].x - R - 0.01) continue;
+        vec2 ov;
+        float tau = tr + length(u_now[i] - s) / c;
+        vec2 O = occ(i, tau, ov);
+        tau = tr + length(O - s) / c;
+        O = occ(i, tau, ov);
+        float ro = c * (tau - tr);                  // distance at which they met
+        vec2 D = s + dh * ro - O;                   // light minus planet at that moment
+        vec2 w = c * dh - ov;                       // their relative velocity
+        float dl = clamp(-dot(D, w) / dot(w, w), tr - tau, u_t - tau);
+        float dist = length(D + w * dl);
+        float soft = 1.5 * px + LAMP_R * max(r - ro, 0.0) / max(ro, 0.06);
+        float blocked = 1.0 - smoothstep(R - soft, R + soft, dist);
+        vis *= 1.0 - min(blocked, R / soft);
+      }
+
+      float fall = 1.0 / (1.0 + (r * r) / (r0 * r0));
+      I[k] += wl * emit(l, tr) * doppler * fall * vis;
+    }
+  }
+
+  frag = vec4(sqrt(1.0 - exp(-2.3 * (I + 0.085))), 1.0);   // square root: keeps the dark end smooth in 8 bits
+}`;
+
+/* ---- pass 2: that light on paper, with the ink drawn over it at full resolution ---- */
+const SHOW = `#version 300 es
+precision highp float;
+#define NO ${NO}
+uniform vec2  u_res;
+uniform float u_soften;     // how much to soften the light picture (more, the smaller it was drawn)
+uniform vec3  u_body[NO];   // each body now: x, y, radius
+uniform float u_orbit[NO];  // orbit radius to draw as a guide (0 for moons)
+uniform vec2  u_lampNow[2];
+uniform sampler2D u_light;
+out vec4 frag;
+
+const vec3 PAPER = vec3(0.975, 0.955, 0.915);
+const vec3 INK   = vec3(0.085, 0.082, 0.118);
+
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / u_res;
+  vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (0.5 * u_res.y);
+  float px = 2.0 / u_res.y;
+  vec2 t = u_soften / vec2(textureSize(u_light, 0));
+  vec3 e = 0.25 * (texture(u_light, uv + vec2(t.x, 0.33 * t.y)).rgb + texture(u_light, uv + vec2(-0.33 * t.x, t.y)).rgb +
+                   texture(u_light, uv - vec2(t.x, 0.33 * t.y)).rgb + texture(u_light, uv + vec2(0.33 * t.x, -t.y)).rgb);
+  vec3 col = PAPER * (0.04 + 0.96 * e * e);
+
+  // orbit guides, bodies, lamps
+  float rp = length(p);
+  for (int i = 0; i < NO; i++) {
+    if (u_orbit[i] > 0.0) col = mix(col, INK, 0.07 * smoothstep(1.5 * px, 0.0, abs(rp - u_orbit[i])));
+  }
+  for (int i = 0; i < NO; i++) {
+    float dd = length(p - u_body[i].xy) - u_body[i].z;
+    col = mix(col, INK, smoothstep(px, -px, dd));
+  }
+  for (int l = 0; l < 2; l++) {
+    float dl = length(p - u_lampNow[l]);
+    float rad = l == 0 ? 0.026 : 0.016;
+    col = mix(col, vec3(1.0, 0.985, 0.93), smoothstep(rad + px, rad - px, dl));
+    col = mix(col, INK, 0.9 * smoothstep(1.6 * px, 0.4 * px, abs(dl - rad)));
+  }
+
+  col += (hash(gl_FragCoord.xy) - 0.5) * 0.022;       // paper grain
+  frag = vec4(col, 1.0);
+}`;
+
+function program(fragSrc) {
+  const prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, fragSrc]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(prog, sh);
+  }
+  gl.bindAttribLocation(prog, 0, 'a');
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  const where = {};
+  return { use() { gl.useProgram(prog); }, at: (n) => where[n] || (where[n] = gl.getUniformLocation(prog, n)) };
+}
+const lightPass = program(LIGHT), showPass = program(SHOW);
+
+gl.bindVertexArray(gl.createVertexArray());
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const lightPicture = Kit.target(gl);          // texture unit 0: the light, drawn small
+const pacer = Kit.pace({ start: 0.5 });
+
+/* ---- the system: Kepler-ish speeds, so the inner planets outrun red light ---- */
+const C = [0.30, 0.42, 0.60];                 // page-heights per second: red, green, blue
+const V0 = 0.45;                              // speed of the innermost planet
+const bodies = [
+  { rho: 0.17, R: 0.016 },
+  { rho: 0.29, R: 0.024 },
+  { rho: 0.44, R: 0.034 },
+  { rho: 0.63, R: 0.027, moon: { d: 0.085, w: 1.9, R: 0.011 } },
+  { rho: 0.88, R: 0.050 },
+  { rho: 1.16, R: 0.030, retro: true },
+  { rho: 1.50, R: 0.042 },
+];
+const oa = new Float32Array(NO * 4), ob = new Float32Array(NO * 4), orbit = new Float32Array(NO);
+let n = 0;
+for (const b of bodies) {
+  const w = (b.retro ? -1 : 1) * V0 * Math.sqrt(bodies[0].rho / b.rho) / b.rho;
+  const ph = Kit.range(0, Math.PI * 2);
+  oa.set([b.rho, w, ph, b.R], n * 4);
+  orbit[n] = b.rho;
+  n++;
+  if (b.moon) {
+    oa.set([b.rho, w, ph, b.moon.R], n * 4);
+    ob.set([b.moon.d, b.moon.w, Kit.range(0, Math.PI * 2), 0], n * 4);
+    n++;
+  }
+}
+lightPass.use();
+gl.uniform3fv(lightPass.at('u_c'), C);
+gl.uniform4fv(lightPass.at('u_oa'), oa);
+gl.uniform4fv(lightPass.at('u_ob'), ob);
+gl.uniform1f(lightPass.at('u_wB'), Kit.num('lantern', 0.5));
+showPass.use();
+gl.uniform1fv(showPass.at('u_orbit'), orbit);
+gl.uniform1i(showPass.at('u_light'), 0);
+
+// where everything is at time t, worked out here once instead of at every pixel
+const nowXY = new Float32Array(NO * 2), bodyNow = new Float32Array(NO * 3), lampNow = new Float32Array(4);
+function locate(t, bx) {
+  for (let i = 0; i < NO; i++) {
+    const th = oa[i * 4 + 1] * t + oa[i * 4 + 2];
+    let x = oa[i * 4] * Math.cos(th), y = oa[i * 4] * Math.sin(th);
+    if (ob[i * 4] !== 0) {
+      const ph = ob[i * 4 + 1] * t + ob[i * 4 + 2];
+      x += ob[i * 4] * Math.cos(ph); y += ob[i * 4] * Math.sin(ph);
+    }
+    nowXY[i * 2] = x; nowXY[i * 2 + 1] = y;
+    bodyNow.set([x, y, oa[i * 4 + 3]], i * 3);
+  }
+  const a = 0.13 * t, b = 0.19 * t + 2.4;
+  lampNow.set([0.05 * Math.sin(a), 0.035 * Math.sin(2 * a), bx * Math.cos(b), 0.72 * Math.sin(b)]);
+}
+
+const blinks = new Float32Array([-99, -99, -99, -99]);
+let blinkAt = 0, clock = 0;
+addEventListener('pointerdown', () => { blinks[blinkAt++ % 4] = clock; });
+
+Kit.caption({
+  title: 'Slow Light',
+  premise: 'Light crosses this page at walking pace, each colour at its own speed — red slowest, ' +
+           'blue fastest. So every shadow arrives late, and arrives three times.',
+  keys: 'click: blink the sun',
+  ink: true,
+});
+
+Kit.run({
+  draw(t, real) {
+    clock = t;
+    pacer.tick(real);
+    const now = t + 40;                        // start mid-story: the shadows are already out
+    const bx = Math.min(1.32, 0.76 * S.w / S.h);
+    locate(now, bx);
+
+    lightPicture.begin(Math.max(2, Math.round(S.w * pacer.q)), Math.max(2, Math.round(S.h * pacer.q)), 0);
+    lightPass.use();
+    gl.uniform2f(lightPass.at('u_res'), lightPicture.w, lightPicture.h);
+    gl.uniform1f(lightPass.at('u_t'), now);
+    gl.uniform1f(lightPass.at('u_bx'), bx);
+    gl.uniform2fv(lightPass.at('u_now'), nowXY);
+    gl.uniform1fv(lightPass.at('u_blink'), blinks.map((b) => b + 40));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    lightPicture.end();
+
+    gl.viewport(0, 0, S.w, S.h);
+    showPass.use();
+    gl.uniform2f(showPass.at('u_res'), S.w, S.h);
+    gl.uniform1f(showPass.at('u_soften'), Kit.clamp((1 - pacer.q) * 2, 0, 1) * 0.75);
+    gl.uniform3fv(showPass.at('u_body'), bodyNow);
+    gl.uniform2fv(showPass.at('u_lampNow'), lampNow);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  },
+});
+</script>
+</body>
+</html>

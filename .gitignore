@@ -1,0 +1,4 @@
+# Files that Windows and macOS leave behind
+Thumbs.db
+desktop.ini
+.DS_Store

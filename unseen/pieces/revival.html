@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revival</title>
+<style>
+  #timeline { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); width: min(46vw, 620px); height: 62px;
+    pointer-events: none; z-index: 4; }
+</style>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+'use strict';
+/*
+  REVIVAL
+
+  Premise: nothing here is ever steered. Every point flies in a straight line at a
+  constant speed, forever, on a screen that wraps around. But the speeds are whole
+  numbers. So at time p/q of the cycle every point has travelled a whole number of
+  q-ths of the screen — and the drawing they started from reappears, stamped q × q
+  times. Between fractions: fog. At 1/1: the drawing, alone, exact.
+
+      position(t) = home + k · t   (mod 1),   k an integer vector
+
+  The clock is the only thing that is art-directed: it lingers near simple fractions.
+*/
+
+const S = Kit.stage({ gl: true, maxDpr: 2 });
+const gl = S.gl;
+const TAU = Math.PI * 2;
+
+const K = 12;            // fastest speed: screens per cycle
+const Q = 6;             // the clock lingers at fractions with denominator <= Q
+const D0 = 0.011;        // how close to a fraction the lingering starts (in cycles)
+const VMAX = 0.02;       // cycles per second in open fog
+
+const VERT = `#version 300 es
+precision highp float;
+in vec2 a_h0;            // home in the current drawing
+in vec2 a_h1;            // home in the next drawing
+in vec2 a_k;             // integer velocity
+in vec2 a_rnd;
+uniform float u_t, u_mix, u_size;
+out vec3 v_col;
+vec3 hue(float h) { return clamp(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0); }
+void main() {
+  vec2 home = a_rnd.x < u_mix ? a_h1 : a_h0;
+  vec2 p = fract(home + a_k * u_t);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+  gl_PointSize = u_size * (0.75 + 0.5 * a_rnd.y);
+  // colour is direction of travel; faster points are more saturated
+  float sp = length(a_k) / ${K.toFixed(1)};
+  v_col = mix(vec3(1.0), hue(atan(a_k.y, a_k.x) / 6.2831853), 0.30 + 0.55 * sp);
+}`;
+
+const FRAG = `#version 300 es
+precision highp float;
+in vec3 v_col;
+uniform float u_alpha;
+out vec4 frag;
+void main() {
+  vec2 d = gl_PointCoord - 0.5;
+  float a = smoothstep(1.0, 0.1, dot(d, d) * 4.0);
+  frag = vec4(v_col * a * u_alpha, 1.0);
+}`;
+
+function compile(type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+  return sh;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+const locations = {};
+const U = (n) => locations[n] || (locations[n] = gl.getUniformLocation(prog, n));
+const vao = gl.createVertexArray();
+gl.bindVertexArray(vao);
+function attribute(name) {
+  const buf = gl.createBuffer(), loc = gl.getAttribLocation(prog, name);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  return buf;
+}
+const bufH0 = attribute('a_h0'), bufH1 = attribute('a_h1'), bufK = attribute('a_k'), bufR = attribute('a_rnd');
+const upload = (buf, data) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW); };
+
+/* ---------- the drawings: line figures, in units of screen height ---------- */
+const circle = (r, cx = 0, cy = 0) => curve((a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)], 0, TAU, 200);
+const polygon = (sides, r, rot, skip = 1) =>
+  Array.from({ length: sides + 1 }, (_, i) => {
+    const a = rot + (i * skip / sides) * TAU;
+    return [r * Math.cos(a), r * Math.sin(a)];
+  });
+function curve(f, a, b, steps = 700) {
+  return Array.from({ length: steps + 1 }, (_, i) => f(a + (b - a) * i / steps));
+}
+const arc = (cx, cy, r, a0, a1) => curve((a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)], a0, a1, 160);
+
+const FIGURES = [
+  () => [circle(0.34)],
+  () => [polygon(3, 0.41, -Math.PI / 2)],
+  () => [circle(0.37), circle(0.185), circle(0.014)],
+  () => [polygon(5, 0.41, -Math.PI / 2, 2)],                                     // pentagram
+  () => [curve((a) => { const r = 0.035 + 0.34 * a / (3 * TAU); return [r * Math.cos(a), r * Math.sin(a)]; }, 0, 3 * TAU)],
+  () => [polygon(4, 0.40, 0), circle(0.2)],
+  () => [curve((a) => [0.42 * Math.sin(3 * a), 0.36 * Math.sin(2 * a)], 0, TAU)], // Lissajous 3:2
+  () => [curve((a) => [0.118 * (Math.sin(a) + 2 * Math.sin(2 * a)), 0.118 * (Math.cos(a) - 2 * Math.cos(2 * a))], 0, TAU)], // trefoil
+  () => [arc(0, -0.369, 0.559, 0.721, Math.PI - 0.721), arc(0, 0.369, 0.559, -Math.PI + 0.721, -0.721),
+         circle(0.135), circle(0.05)],                                           // an eye
+  () => [curve((a) => { const r = 0.40 * Math.cos(2 * a); return [r * Math.cos(a), r * Math.sin(a)]; }, 0, TAU)], // quatrefoil
+  () => [polygon(3, 0.40, -Math.PI / 2), polygon(3, 0.40, Math.PI / 2), circle(0.40)],
+];
+Kit.shuffle(FIGURES);
+
+// returns a function that picks points uniformly along the figure's lines
+function sampler(lines) {
+  const segs = [];
+  let total = 0;
+  for (const L of lines) {
+    for (let i = 0; i + 1 < L.length; i++) {
+      const len = Math.hypot(L[i + 1][0] - L[i][0], L[i + 1][1] - L[i][1]);
+      if (len > 0) { total += len; segs.push([L[i], L[i + 1], total]); }
+    }
+  }
+  return () => {
+    const u = Kit.rand() * total;
+    let lo = 0, hi = segs.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (segs[m][2] < u) lo = m + 1; else hi = m; }
+    const a = segs[lo][0], b = segs[lo][1], f = Kit.rand();
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  };
+}
+
+let N = 0, aspect = 1, home0, home1, figure = 0;
+function fillHome(arr, index) {
+  const pick = sampler(FIGURES[index % FIGURES.length]());
+  const ink = 0.0030;                              // half-thickness of the line
+  for (let i = 0; i < N; i++) {
+    const p = pick();
+    arr[2 * i] = 0.5 + (p[0] + Kit.gauss() * ink) / aspect;
+    arr[2 * i + 1] = 0.5 + p[1] + Kit.gauss() * ink;
+  }
+}
+
+let alpha = 0.3, size = 2;
+function build() {
+  aspect = S.w / S.h;
+  N = Math.round(Kit.clamp(Kit.num('n', S.w * S.h * 0.36), 40000, 900000));
+  size = Math.max(1.6, 1.8 * S.dpr);
+  const coverage = N * 0.6 * size * size / (S.w * S.h);     // mean layers of ink per pixel
+  alpha = Kit.clamp(0.085 / (0.5 * coverage), 0.02, 0.6);
+
+  const k = new Float32Array(2 * N), r = new Float32Array(2 * N);
+  for (let i = 0; i < N; i++) {
+    let kx, ky;
+    do { kx = Kit.irange(-K, K); ky = Kit.irange(-K, K); } while ((kx === 0 && ky === 0) || kx * kx + ky * ky > K * K);
+    k[2 * i] = kx; k[2 * i + 1] = ky;
+    r[2 * i] = Kit.rand(); r[2 * i + 1] = Kit.rand();
+  }
+  home0 = new Float32Array(2 * N);
+  home1 = new Float32Array(2 * N);
+  fillHome(home1, figure);
+  home0.set(home1);
+  upload(bufK, k); upload(bufR, r); upload(bufH0, home0); upload(bufH1, home1);
+}
+S.onResize = build;
+build();
+
+/* ---------- the clock ---------- */
+// how fast time is allowed to run at cycle-time t: slow near simple fractions
+function rate(t) {
+  let m = 1;
+  for (let q = 1; q <= Q; q++) {
+    const x = t * q, d = Math.abs(x - Math.round(x)) / q;
+    m = Math.min(m, Math.hypot(0.035 * Math.sqrt(q), d / D0));
+  }
+  return m;
+}
+// nearest reduced fraction with denominator <= Q
+function nearest(phase) {
+  let best = null;
+  for (let q = 1; q <= Q; q++) {
+    const p = Math.round(phase * q), d = Math.abs(phase - p / q);
+    if (!best || d < best.d - 1e-12) best = { p, q, d };
+  }
+  return best;
+}
+
+let tc = Kit.num('at', 0.962);        // cycle time; the whole number part counts drawings
+const mixOf = (phase) => Kit.smooth(0.875, 0.95, phase);
+
+/* ---------- timeline ---------- */
+let tl = null, tlx = null;
+if (!Kit.embed) {
+  tl = document.createElement('canvas');
+  tl.id = 'timeline';
+  document.body.appendChild(tl);
+  tlx = tl.getContext('2d');
+}
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+function drawTimeline(phase) {
+  const r = devicePixelRatio || 1, w = Math.round(tl.clientWidth * r), h = Math.round(tl.clientHeight * r);
+  if (tl.width !== w || tl.height !== h) { tl.width = w; tl.height = h; }
+  tlx.clearRect(0, 0, w, h);
+  const pad = 10 * r, base = h - 10 * r, span = w - 2 * pad;
+  tlx.strokeStyle = 'rgba(255,255,255,0.20)';
+  tlx.lineWidth = r;
+  tlx.beginPath(); tlx.moveTo(pad, base); tlx.lineTo(w - pad, base); tlx.stroke();
+  for (let q = 1; q <= 12; q++) {
+    for (let p = 0; p <= q; p++) {
+      if (gcd(p, q) !== 1) continue;
+      const x = pad + span * p / q, len = (26 / q + 2) * r;
+      tlx.strokeStyle = `rgba(255,255,255,${q <= Q ? 0.55 : 0.2})`;
+      tlx.beginPath(); tlx.moveTo(x, base); tlx.lineTo(x, base - len); tlx.stroke();
+    }
+  }
+  const x = pad + span * phase;
+  tlx.fillStyle = '#fff';
+  tlx.beginPath(); tlx.moveTo(x, base + 2 * r); tlx.lineTo(x - 4 * r, base + 9 * r); tlx.lineTo(x + 4 * r, base + 9 * r); tlx.fill();
+  const f = nearest(phase);
+  const near = 1 - Kit.smooth(0.25, 1.4, f.d / D0);
+  if (near > 0.01) {
+    tlx.globalAlpha = near;
+    tlx.font = `${13 * r}px ui-monospace, Consolas, monospace`;
+    tlx.textAlign = 'center';
+    tlx.fillText(f.q === 1 ? 't = 1    the drawing' : `t = ${f.p} / ${f.q}    ${f.q} × ${f.q}`, w / 2, 13 * r);
+    tlx.globalAlpha = 1;
+  }
+}
+
+/* ---------- the sound: the same arithmetic, heard ----------
+   One low note built from 36 harmonics. Harmonic k is pushed out of tune by an amount
+   proportional to k x k x (how fast the clock is running), so its phase runs ahead by
+   pi * k * k * t. In open fog the clock runs and the note smears into a shimmer. When
+   the clock stalls on a fraction p/q the harmonics lock back together, but shifted so
+   that the note's single pulse per cycle has become q pulses: you hear the note jump to
+   its q-th harmonic at the moment you see q x q drawings. (Opticians call the same
+   thing in light the Talbot effect.) Left and right ears get opposite shifts. */
+const TALBOT = `
+class Talbot {
+  constructor(sr) {
+    this.sr = sr; this.K = 36;
+    this.re = new Float64Array(2 * (this.K + 1)); this.im = new Float64Array(2 * (this.K + 1));
+    this.tau = 0; this.target = 0; this.rateIn = 0; this.quiet = 0;
+    this.f0 = 55; this.f0t = 55; this.focus = 0; this.focusT = 0; this.live = false;
+  }
+  set(m) {
+    if (!this.live) {                         // first word from the picture: start in step with it
+      this.live = true; this.tau = m.tau; this.f0 = m.f0; this.focus = m.focus;
+      for (let k = 1; k <= this.K; k++) {
+        const ph = Math.PI * ((k * k * m.tau) % 2), j = this.K + 1 + k;
+        this.re[k] = Math.cos(ph); this.im[k] = Math.sin(ph);
+        this.re[j] = Math.cos(ph); this.im[j] = -Math.sin(ph);
+      }
+    }
+    this.target = m.tau; this.rateIn = m.rate; this.f0t = m.f0; this.focusT = m.focus; this.quiet = 0;
+  }
+  render(L, R, n) {
+    L.fill(0); if (R !== L) R.fill(0);
+    if (!this.live) return;
+    const K = this.K, sr = this.sr, dt = n / sr;
+    this.quiet += dt;
+    if (this.quiet > 0.25) this.rateIn = 0;   // the picture has stopped talking: hold still
+    this.f0 += (this.f0t - this.f0) * (1 - Math.exp(-dt / 1.2));
+    this.focus += (this.focusT - this.focus) * (1 - Math.exp(-dt / 0.35));
+    const rate = this.rateIn + (this.target - this.tau) * 2;    // the picture's clock, nudged to stay in step
+    this.tau += rate * dt;
+    this.target += this.rateIn * dt;
+    const kc = 9 + 30 * this.focus, gain = 0.08 * (0.55 + 0.45 * this.focus);
+    const w0 = 2 * Math.PI * this.f0 / sr, wd = Math.PI * rate / sr;
+    for (let k = 1; k <= K; k++) {
+      const a = gain * Math.pow(k, -0.9) / (1 + Math.pow(k / kc, 3));
+      for (let side = 0; side < 2; side++) {
+        const i = side * (K + 1) + k, w = k * w0 + (side ? -1 : 1) * k * k * wd;
+        const c = Math.cos(w), s = Math.sin(w), out = side ? R : L;
+        let x = this.re[i], y = this.im[i];
+        for (let j = 0; j < n; j++) {
+          const t = x * c - y * s; y = x * s + y * c; x = t;
+          out[j] += a * y;
+        }
+        const mag = Math.hypot(x, y);         // keep it on the unit circle
+        this.re[i] = x / mag; this.im[i] = y / mag;
+      }
+    }
+  }
+}`;
+const WORKLET = `
+registerProcessor('talbot', class extends AudioWorkletProcessor {
+  constructor(o) {
+    super();
+    this.voice = new Talbot(sampleRate);
+    if (o && o.processorOptions && o.processorOptions.f0) this.voice.set(o.processorOptions);
+    this.port.onmessage = (e) => this.voice.set(e.data);
+  }
+  process(inputs, outputs) { const o = outputs[0]; this.voice.render(o[0], o[1] || o[0], o[0].length); return true; }
+});`;
+const NOTES = [55.0, 65.41, 49.0, 73.42, 43.65, 61.74];     // one root per drawing: A C G D F B
+let voice = null, lastTc = 0;
+Kit.sound(async (ac, out) => {
+  const tone = ac.createBiquadFilter();
+  tone.type = 'lowpass'; tone.frequency.value = 4200; tone.Q.value = 0.5;
+  const room = Kit.reverb(ac, 3.4), wet = ac.createGain(), dry = ac.createGain();
+  wet.gain.value = 0.45; dry.gain.value = 0.85;
+  tone.connect(dry); dry.connect(out);
+  tone.connect(room); room.connect(wet); wet.connect(out);
+  try {
+    const url = URL.createObjectURL(new Blob([TALBOT + WORKLET], { type: 'application/javascript' }));
+    await ac.audioWorklet.addModule(url);
+    const node = new AudioWorkletNode(ac, 'talbot', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+      processorOptions: said(0) });
+    node.connect(tone);
+    voice = (m) => node.port.postMessage(m);
+  } catch (err) {                              // no worklets here: make the same sound on the main thread
+    const Talbot = new Function(TALBOT + '; return Talbot;')();
+    const synth = new Talbot(ac.sampleRate);
+    const node = ac.createScriptProcessor(1024, 0, 2);
+    node.onaudioprocess = (e) => synth.render(e.outputBuffer.getChannelData(0), e.outputBuffer.getChannelData(1), 1024);
+    node.connect(tone);
+    voice = (m) => synth.set(m);
+  }
+});
+// what the picture tells the sound, every frame
+function said(clockRate) {
+  const phase = tc - Math.floor(tc);
+  return {
+    tau: tc, rate: clockRate,
+    f0: NOTES[(figure + (phase > 0.8 ? 1 : 0)) % NOTES.length],       // glide to the next root while the fog is thickest
+    focus: 1 - Kit.smooth(0.05, 0.6, rate(tc)),
+  };
+}
+
+Kit.caption({
+  title: 'Revival',
+  premise: 'Every point flies straight at a constant speed and is never steered. The speeds are whole ' +
+           'numbers — so whenever the clock reads a fraction p/q, the drawing returns q × q times over.',
+  keys: 'A: sound',
+});
+
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.ONE, gl.ONE);
+gl.clearColor(0.016, 0.018, 0.032, 1);
+
+Kit.run({
+  step(dt) {
+    const before = tc - Math.floor(tc);
+    tc += VMAX * rate(tc) * dt;
+    if (tc - Math.floor(tc) < before) {          // crossed a whole number: the drawing is home
+      figure++;
+      home0.set(home1);
+      fillHome(home1, figure);
+      upload(bufH0, home0); upload(bufH1, home1);
+    }
+  },
+  draw(t, real) {
+    const phase = tc - Math.floor(tc);
+    if (voice) voice(said(real > 0 ? (tc - lastTc) / real : 0));
+    lastTc = tc;
+    gl.viewport(0, 0, S.w, S.h);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform1f(U('u_t'), phase);
+    gl.uniform1f(U('u_mix'), mixOf(phase));
+    gl.uniform1f(U('u_size'), size);
+    gl.uniform1f(U('u_alpha'), alpha);
+    gl.drawArrays(gl.POINTS, 0, N);
+    if (tl) drawTimeline(phase);
+  },
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watershed</title>
+<meta name="description" content="A valley in a box, by Samuel Mbau: deer, wolves, willows and a river that widens when the wolves are sent away. It runs live in the browser.">
+<meta name="author" content="Samuel Mbau">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<style>
+  /* The valley is the loud thing; the words sit beside it like the text on a museum wall,
+     in two inks that swap as the sky behind them goes from day to night. */
+  :root {
+    --serif: "Sitka Text", "Sitka", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --display: "Sitka Display", "Sitka Heading", "Sitka", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    --sans: Bahnschrift, "DIN Alternate", "Avenir Next Condensed", "Roboto Condensed", "Segoe UI", sans-serif;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe6e4; }
+  #view { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; cursor: grab; }
+  #view:active { cursor: grabbing; }
+  #fail { position: fixed; inset: 0; display: grid; place-items: center; padding: 40px; text-align: center; font: 17px/1.5 var(--serif); color: #1b2a33; }
+  #fail[hidden] { display: none; }
+
+  .ui { --ink: #14232c; --soft: rgba(20, 35, 44, .66); --rule: rgba(20, 35, 44, .24); --back: rgba(244, 248, 247, .6); --flip: #f4f8f7;
+    position: fixed; z-index: 2; color: var(--ink); transition: color .9s; font-family: var(--sans); }
+  .ui.night { --ink: #eef3f5; --soft: rgba(238, 243, 245, .7); --rule: rgba(238, 243, 245, .3); --back: rgba(12, 18, 32, .55); --flip: #0f1826; }
+  body.bare .ui { display: none !important; }
+  #growing { left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; font: italic 19px var(--serif); display: none; }
+  body.loading #growing { display: block; }
+  body.loading #census, body.loading #speed, body.loading #tools, body.loading #hint { visibility: hidden; }
+
+  #plate { left: 36px; top: 30px; width: 300px; pointer-events: none; }
+  #plate h1 { margin: 0; font: 400 58px/1 var(--display); letter-spacing: -.012em; pointer-events: auto; cursor: help; width: max-content; }
+  /* pointing at the title brings the explanation and the key hints back */
+  #plate h1:hover ~ #premise { opacity: 1; }
+  #plate h1:hover ~ #note, #plate h1:hover ~ #following { opacity: 0; }
+  #plate:hover ~ #hint { opacity: 1; }
+  #clock { margin: 10px 0 0 3px; font-size: 15px; font-stretch: 92%; color: var(--soft); transition: color .9s; }
+  #premise { margin: 18px 0 0 3px; font: 16px/1.56 var(--serif); max-width: 31ch; transition: opacity 1.6s; }
+  #premise small { display: block; margin-top: 8px; font-size: 13.5px; line-height: 1.5; color: var(--soft); }
+  #premise.gone { opacity: 0; }
+  #note { position: absolute; left: 3px; top: 104px; margin: 0; font: italic 17px/1.45 var(--serif); max-width: 29ch; opacity: 0; transition: opacity 1.1s; }
+  #note.on { opacity: 1; }
+  #following { position: absolute; left: 3px; top: 176px; margin: 0; font-size: 14.5px; line-height: 1.45; max-width: 31ch; }
+  #following[hidden] { display: none; }
+  #following button { pointer-events: auto; }
+
+  #census { left: 36px; bottom: 30px; width: 300px; }
+  .row { display: grid; grid-template-columns: 74px 44px 1fr; align-items: center; height: 29px; column-gap: 12px; cursor: default; }
+  .row.gap { margin-top: 9px; }
+  .row .name { font-size: 15px; font-stretch: 92%; }
+  .row .val { font-size: 16px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+  .row svg { width: 100%; height: 26px; overflow: visible; display: block; }
+  .row .line { fill: none; stroke: var(--soft); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; transition: stroke .9s; }
+  .row .wash { fill: var(--ink); opacity: .08; stroke: none; }
+  .row .dot { fill: var(--ink); stroke: var(--flip); stroke-width: 2; transition: fill .9s, stroke .9s; }
+  .row .hair { stroke: var(--ink); stroke-width: 1; opacity: 0; }
+  #census.probing .hair { opacity: .55; }
+  #when { height: 18px; margin: 0 0 2px; padding-left: 130px; font-size: 12.5px; color: var(--soft); visibility: hidden; }
+  #census.probing #when { visibility: visible; }
+  #river { margin: 14px 0 0; min-height: 2.8em; font: italic 16.5px/1.4 var(--serif); }
+  #levers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+
+  button { font: 14px/1 var(--sans); font-stretch: 94%; color: var(--ink); background: var(--back); border: 1px solid var(--ink); border-radius: 2px;
+    padding: 8px 12px 7px; cursor: pointer; transition: color .2s, background .2s, border-color .9s; }
+  button:hover:not(:disabled), button[aria-pressed="true"] { background: var(--ink); color: var(--flip); }
+  button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  button:disabled { cursor: default; border-color: var(--rule); color: var(--soft); }
+  button.quiet { border: 0; background: none; padding: 2px 0; text-decoration: underline; text-underline-offset: 3px; }
+  button.quiet:hover:not(:disabled) { background: none; color: var(--ink); text-decoration-thickness: 2px; }
+
+  #speed { right: 30px; top: 30px; display: flex; }
+  #tools { right: 244px; top: 30px; display: flex; gap: 8px; }
+  #speed button { border-radius: 0; margin-left: -1px; min-width: 46px; }
+  #speed button:first-child { border-radius: 2px 0 0 2px; margin-left: 0; }
+  #speed button:last-child { border-radius: 0 2px 2px 0; }
+
+  #hint { right: 30px; bottom: 26px; margin: 0; max-width: 46ch; text-align: right; font-size: 13.5px; line-height: 1.5; color: var(--soft); transition: opacity 1.6s, color .9s; pointer-events: none; }
+  #hint.gone { opacity: 0; }
+  #rec { right: 30px; top: 78px; font-size: 13px; display: none; }
+  #by { right: 30px; bottom: 6px; font-size: 12.5px; color: var(--soft); text-underline-offset: 3px; transition: color .9s; }
+  #by:hover, #by:focus-visible { color: var(--ink); }
+  body.rec #rec { display: block; }
+
+  @media (max-height: 800px) {
+    #premise { font-size: 15px; line-height: 1.5; margin-top: 12px; }
+    #premise small { display: none; }
+    .row { height: 25px; }
+    .row svg { height: 22px; }
+    #river { margin-top: 9px; }
+    #levers { margin-top: 10px; }
+  }
+  @media (max-width: 860px), (max-height: 620px) {
+    #plate { left: 18px; top: 16px; width: 240px; }
+    #plate h1 { font-size: 38px; }
+    #premise, #hint { display: none; }
+    #note { top: 74px; font-size: 15px; }
+    #following { top: 132px; }
+    #census { left: 18px; bottom: 14px; width: 236px; }
+    .row { height: 23px; grid-template-columns: 64px 38px 1fr; }
+    .row svg { height: 20px; }
+    #river { font-size: 14.5px; margin-top: 8px; }
+    #levers { margin-top: 10px; }
+    #speed { right: 14px; top: 16px; }
+    #tools { right: 14px; top: 58px; }
+    #by { right: 14px; bottom: 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .ui, .ui * { transition: none !important; } }
+</style>
+</head>
+<body class="loading">
+<canvas id="view" aria-label="A small valley with a river, forests, deer, wolves, foxes and rabbits, seen from above"></canvas>
+<div id="fail" hidden></div>
+<p id="growing" class="ui">Growing the valley…</p>
+
+<header id="plate" class="ui">
+  <h1>Watershed</h1>
+  <p id="clock"></p>
+  <p id="premise">A valley in a box, where everything alive is choosing for itself. The wolves keep the deer wary of the riverbanks, so willows grow there, and willow roots hold the river narrow and clear. Send the wolves away and watch what the river does.
+    <small>The idea comes from Yellowstone, where ecologists are still arguing over how much of it is true.</small></p>
+  <p id="note" aria-live="polite"></p>
+  <p id="following" hidden><span></span> <button class="quiet" id="letgo">Stop following</button></p>
+</header>
+
+<section id="census" class="ui" aria-label="The valley now, and over the last thirty days">
+  <p id="when"></p>
+  <div id="rows"></div>
+  <p id="river"></p>
+  <div id="levers">
+    <button id="wolves"></button>
+    <button id="drought"></button>
+  </div>
+</section>
+
+<nav id="speed" class="ui" aria-label="How fast time passes">
+  <button data-speed="0">Pause</button><button data-speed="1">1×</button><button data-speed="4">4×</button><button data-speed="16">16×</button>
+</nav>
+<div id="tools" class="ui"><button id="tour"></button><button id="sound"></button></div>
+<p id="rec" class="ui">Recording. Press V to stop.</p>
+<a id="by" class="ui" href="../index.html#watershed">by Samuel Mbau</a>
+<p id="hint" class="ui">Drag to turn the valley, scroll to come closer, click an animal to follow it.<br>Space pauses. S saves a picture, V a video. R grows a new valley. H hides the words.<br>Point at the title to read all this again.</p>
+
+<script src="js/core.js"></script>
+<script src="js/world.js"></script>
+<script src="js/sim.js"></script>
+<script src="js/gl.js"></script>
+<script src="js/models.js"></script>
+<script src="js/render.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/record.js"></script>
+<script src="js/hud.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

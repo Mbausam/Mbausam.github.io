@@ -1,0 +1,886 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A World That Stares</title>
+<style>
+  .sw-note { position: fixed; z-index: 4; pointer-events: none; color: #f4efe4; font: 11px/1.6 ui-monospace, Consolas, monospace;
+    letter-spacing: .03em; text-shadow: 0 1px 10px rgba(0,0,0,.9), 0 0 2px rgba(0,0,0,.7); opacity: 0; transition: opacity 1.2s; }
+  #air { right: 26px; bottom: 24px; text-align: right; }
+  #air.on { opacity: .78; }
+  #air .track { display: inline-block; position: relative; width: 132px; height: 1px; margin: 0 9px 3px; background: rgba(244,239,228,.55); vertical-align: middle; }
+  #air .knob { position: absolute; top: -4px; width: 9px; height: 9px; margin-left: -5px; border-radius: 50%; background: #f4efe4; transition: left .25s; }
+  #cen { transform: translate(14px, -50%); white-space: nowrap; }
+  #cen.on { opacity: .5; }
+</style>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+/* A World That Stares
+ *
+ * What is known. Proxima b is real: found in 2016, the nearest planet outside our own system, 4.2 light years
+ * away. Its year is 11.2 days. It gets about 65% of the starlight Earth does, from a small red star that flares
+ * often. That close in, tides should long ago have stopped it turning, so one face looks at the star for ever.
+ * From there Alpha Centauri A and B are a brilliant close pair of stars, and the star is three times the width
+ * of our Sun in the sky (it is drawn that size here).
+ *
+ * What is not known. Whether it has any air or any water.
+ *
+ * What comes from other people's work. If it has both, simulations of such worlds keep finding the same things:
+ * ice everywhere except a round patch of open sea under the star (an "eyeball"), a shield of cloud over the warm
+ * water, a wind blowing east along the equator, and two cold gyres on the night side. Green aurora has been
+ * predicted too, if there is oxygen.
+ *
+ * What is mine. The climate below is a small energy balance on a grid, not one of those simulations. The winds
+ * are laid down by hand in the pattern they report, not solved. The single dial of "air", and the laws that tie
+ * it to trapped heat, shared heat, cloud and the reach of the night's cold, are this piece's own, tuned so that
+ * the open sea under Earth-like air comes out about the size published work gives (roughly 40° from the point
+ * under the star) and so that more air always means more open water. Time is squeezed: weeks pass in half a
+ * minute, and a flare's particles arrive in seconds where they would take hours. The colours are a guess at ice,
+ * sea and cloud under a red star.
+ */
+'use strict';
+
+/* <sim> — the climate. No drawing and no browser in this block: a Node script lifts it out and runs it,
+   to check that the eye behaves as the caption says. Temperatures in °C, angles in radians, time in seconds
+   of screen time (the real thing would take weeks to do what this does in half a minute). */
+const NX = 128, NY = 64, NC = NX * NY, TAU = Math.PI * 2;
+const SUN = 885;                 // W/m² at the point under the star: Proxima b gets about 65% of what Earth does (known)
+const SIGMA = 5.67e-8;
+const FREEZE = -1.8;             // sea water
+const ALB_SEA = 0.08, ALB_ICE = 0.58, ALB_CLOUD = 0.52;
+const CAP_SEA = 22, CAP_ICE = 9;         // how slowly sea and ice change temperature; chosen so a change shows in half a minute
+const DEEP = 2;                  // W/m² leaking up through the ice from the sea below: all that warms an airless night side
+const STEAM = 95, STEAM_AT = 26, STEAM_PER = 9;    // warm water gives up heat as vapour: W/m² at STEAM_AT °C, e-folding every STEAM_PER °C
+const CREEP = 0.14;              // radians of arc per second: how fast the night's cold comes in on the eye when the air is thinnest
+const TAU_ICE = 5, TAU_CLOUD = 6;
+const CLOUD_DRIFT = 0.35;        // thick cloud drifts at this fraction of the wind aloft; only its thin veil goes the whole way
+const STEP = 0.25;               // the climate moves on four times a second; the picture eases between
+
+// The winds are laid down, not solved: this is the pattern published simulations of locked worlds keep finding.
+// An eastward jet along the equator, a flow aloft from the day side to the night side, and two cold gyres on the
+// night side. Speeds are radians of arc per second at strength 1. The clouds ride on this; the heat follows the jet.
+const WIND = { jet: 0.10, jetWide: 0.45, back: 0.22, backLat: 0.95, backWide: 0.35, flow: 0.045, gyre: 0.032, gyreLon: -2.25, gyreLat: 0.95, gyreSize: 0.34 };
+function jetAt(lat) {
+  const a = lat / WIND.jetWide, b = (Math.abs(lat) - WIND.backLat) / WIND.backWide;
+  return WIND.jet * (Math.exp(-a * a) - WIND.back * Math.exp(-b * b));
+}
+function gyreAt(lon, lat, south) {                     // 1 at the middle of a gyre, fading outwards
+  const sg = Math.sin(south ? -WIND.gyreLat : WIND.gyreLat);
+  const cd = Math.sin(lat) * sg + Math.cos(lat) * Math.cos(WIND.gyreLat) * Math.cos(lon - WIND.gyreLon);
+  return Math.exp(-(1 - cd) / (WIND.gyreSize * WIND.gyreSize));
+}
+function windAt(lon, lat, out) {
+  const cl = Math.cos(lat), sl = Math.sin(lat), W = WIND;
+  let u = jetAt(lat), v = 0;
+  u += W.flow * Math.sin(lon);                         // away from the point under the star...
+  v += W.flow * sl * Math.cos(lon);                    // ...and together again at the point opposite
+  const g2 = W.gyreSize * W.gyreSize, dl = lon - W.gyreLon, cg = Math.cos(W.gyreLat);
+  for (let s = 1; s >= -1; s -= 2) {                   // one gyre in each hemisphere, turning opposite ways
+    const sg = Math.sin(s * W.gyreLat);
+    const psi = -s * W.gyre * gyreAt(lon, lat, s < 0) / g2;
+    u -= psi * (cl * sg - sl * cg * Math.cos(dl));
+    v += psi * (-cg * Math.sin(dl)) * cl / Math.max(cl, 0.15);
+  }
+  out[0] = u; out[1] = v;
+  return out;
+}
+
+const unit = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const ease = (a, b, x) => { const t = unit((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+// What the one dial does. These laws are this piece's own, not anything measured. More air traps more heat, shares
+// more of it between the warm side and the cold, and makes more cloud. And the night side's cold comes in on the eye
+// (as ice creeping in, and as a surface wind blowing in under the outflow), hardest when the air is thinnest and the
+// night at its coldest. That last law is what keeps the pupil small in thin air. Without it a bare energy balance
+// gives thin air a wider eye than this, because the day side is strongly lit whatever the air: the small pupil at
+// the thin end of the dial is an assumption of mine, not a result.
+const LAW = {
+  depth: (air) => 0.05 + 2.6 * Math.pow(air, 1.4),     // infrared depth of the air; Earth's is about 1, which is the middle of the dial
+  share: (air) => 5.5 * air * air,                     // W/m² the air moves for each degree a place differs from the planet's mean
+  carry: (air) => 0.55 * Math.pow(air, 0.8),           // how far the heat follows the jet
+  mix: (air) => 0.12 + 0.3 * air,                      // sideways mixing per second (the sea does a little with no air at all)
+  cloud: (air) => ease(0.03, 0.4, air),                // how readily cloud forms over warm water
+  blow: (air) => 0.45 + 0.55 * Math.sqrt(air),         // how fast the winds themselves go
+  reach: (air) => 1 - Math.pow(air, 1.2),              // how hard the night's cold presses in on the eye
+};
+
+function makeClimate(air0) {
+  const T = new Float32Array(NC), ice = new Float32Array(NC), cloud = new Float32Array(NC);
+  const mu = new Float32Array(NC), U = new Float32Array(NC), V = new Float32Array(NC), spare = new Float32Array(NC);
+  const inU = new Float32Array(NC), inV = new Float32Array(NC), Us = new Float32Array(NC), Vs = new Float32Array(NC);
+  const shut = new Float32Array(NC);                                 // how cut off from the general air a place is (inside a gyre)
+  const cosLat = new Float32Array(NY), weight = new Float32Array(NY), jet = new Float32Array(NY);
+  const w2 = [0, 0];
+  let wsum = 0;
+  for (let j = 0; j < NY; j++) {
+    const lat = (j + 0.5) / NY * Math.PI - Math.PI / 2;
+    cosLat[j] = Math.cos(lat); wsum += cosLat[j] * NX; jet[j] = jetAt(lat);
+    for (let i = 0; i < NX; i++) {
+      const lon = (i + 0.5) / NX * TAU - Math.PI, c = j * NX + i;
+      mu[c] = Math.max(0, Math.cos(lat) * Math.cos(lon));            // how high the star stands here: it never moves
+      windAt(lon, lat, w2); U[c] = w2[0]; V[c] = w2[1];
+      inU[c] = -Math.sin(lon); inV[c] = -Math.sin(lat) * Math.cos(lon);     // straight towards the point under the star
+      shut[c] = 0.75 * Math.min(1, gyreAt(lon, lat, false) + gyreAt(lon, lat, true));
+      T[c] = -89 + 115 * Math.pow(mu[c], 1.2);                      // a first guess close to how Earth-like air ends up
+      ice[c] = ease(FREEZE + 1.5, FREEZE - 5, T[c]);
+    }
+  }
+  for (let j = 0; j < NY; j++) weight[j] = cosLat[j] / wsum;         // each cell's share of the planet's surface
+  const C = { T, ice, cloud, mu, air: air0 === undefined ? 0.5 : air0, heat: 0, wind: 0.6, dayT: 0, nightT: -80, push: 0,
+    open: 0, coldest: 0, hottest: 0, mean: -60, noon: 0, north: 0, east: 0, west: 0, t: 0 };
+
+  // every cell takes the value the wind is bringing it (looked up where that air was a moment ago)
+  function carry(f, U, V, k) {
+    for (let j = 0; j < NY; j++) {
+      const cl = Math.max(0.15, cosLat[j]), kx = k * NX / TAU / cl, ky = k * NY / Math.PI;
+      for (let i = 0; i < NX; i++) {
+        const c = j * NX + i;
+        let y = j - V[c] * ky;
+        const x = i - U[c] * kx;
+        y = y < 0 ? 0 : y > NY - 1 ? NY - 1 : y;
+        const j0 = Math.floor(y), j1 = j0 + 1 < NY ? j0 + 1 : j0, fy = y - j0;
+        const xf = Math.floor(x), fx = x - xf, i0 = ((xf % NX) + NX) % NX, i1 = (i0 + 1) % NX;
+        const a = f[j0 * NX + i0], b = f[j0 * NX + i1], d = f[j1 * NX + i0], e = f[j1 * NX + i1];
+        const top = a + (b - a) * fx;
+        spare[c] = top + ((d + (e - d) * fx) - top) * fy;
+      }
+    }
+    f.set(spare);
+  }
+  function blend(f, k) {
+    for (let j = 0; j < NY; j++) {
+      const kx = Math.min(0.24, k / (cosLat[j] * cosLat[j])), up = j + 1 < NY ? NX : 0, dn = j > 0 ? -NX : 0;
+      for (let i = 0; i < NX; i++) {
+        const c = j * NX + i, l = j * NX + (i + NX - 1) % NX, r = j * NX + (i + 1) % NX;
+        spare[c] = f[c] + kx * (f[l] + f[r] - 2 * f[c]) + k * (f[c + up] + f[c + dn] - 2 * f[c]);
+      }
+    }
+    f.set(spare);
+  }
+
+  let due = 0;
+  C.step = function (dt) {
+    const air = C.air;
+    // the winds blow harder the more day and night differ, and settle to it over a few seconds
+    const drive = Math.sqrt(Math.min(2.2, Math.max(0.15, (C.dayT - C.nightT) / 70)));
+    C.heat += (LAW.carry(air) * drive - C.heat) * Math.min(1, dt / 4);
+    C.wind += (LAW.blow(air) * drive - C.wind) * Math.min(1, dt / 4);
+    C.push = LAW.reach(air);
+    // the surface: heat drawn east along the jet, and the night's cold coming in on the eye from all sides
+    const creep = CREEP * C.push;
+    for (let j = 0; j < NY; j++) for (let i = 0, c = j * NX; i < NX; i++, c++) { Us[c] = jet[j] * C.heat + inU[c] * creep; Vs[c] = inV[c] * creep; }
+    carry(T, Us, Vs, dt);
+    carry(cloud, U, V, C.wind * CLOUD_DRIFT * dt);
+    blend(T, Math.min(0.2, LAW.mix(air) * dt));
+
+    const eps = 1 / (1 + 0.75 * LAW.depth(air)), cloudy = LAW.cloud(air), share = LAW.share(air), mean = C.mean;
+    let steam = 0, cold = 0, sum = 0;
+    for (let j = 0; j < NY; j++) {
+      for (let i = 0; i < NX; i++) {
+        const c = j * NX + i, f = ice[c], cl = cloud[c], t = T[c], k = t + 273.15;
+        const under = ALB_SEA + (ALB_ICE - ALB_SEA) * f;
+        const taken = SUN * mu[c] * (1 - (under + (1 - under) * cl * ALB_CLOUD));     // starlight absorbed
+        const lost = eps * SIGMA * k * k * k * k;                                     // heat radiated to space
+        const moved = share * (1 - shut[c]) * (mean - t);                             // the air evening things out
+        const vapour = (1 - f) * cloudy * STEAM * Math.exp((t - STEAM_AT) / STEAM_PER);   // heat leaving warm water as vapour
+        steam += vapour * weight[j];
+        const tn = t + dt * (taken - lost + moved + DEEP - vapour) / (CAP_SEA + (CAP_ICE - CAP_SEA) * f);
+        T[c] = tn;
+        ice[c] = f + (ease(FREEZE + 1.5, FREEZE - 5, tn) - f) * Math.min(1, dt / TAU_ICE);
+        const feed = ease(2, 18, tn) * (1 - f) * cloudy * ease(0.05, 0.4, mu[c]);
+        cloud[c] = cl + (feed - cl) * Math.min(1, dt / TAU_CLOUD);
+        const g = 0.02 + unit((25 - tn) / 60);                                        // vapour condenses where it is cold
+        spare[c] = g; cold += g * weight[j]; sum += tn * weight[j];
+      }
+    }
+    // the vapour falls again as snow and rain, and gives its heat back where it falls
+    const back = dt * steam / cold;
+    for (let c = 0; c < NC; c++) T[c] += back * spare[c] / (CAP_SEA + (CAP_ICE - CAP_SEA) * ice[c]);
+    C.mean = sum;
+    C.t += dt;
+    if (--due <= 0) { due = 5; measure(); }
+  };
+  function measure() {
+    let day = 0, dw = 0, night = 0, nw = 0, open = 0, lo = 1e9, hi = -1e9;
+    for (let j = 0; j < NY; j++) {
+      const lat = (j + 0.5) / NY * Math.PI - Math.PI / 2;
+      for (let i = 0; i < NX; i++) {
+        const c = j * NX + i, w = weight[j], t = T[c], lon = (i + 0.5) / NX * TAU - Math.PI;
+        const face = Math.cos(lat) * Math.cos(lon);
+        if (face > 0.2) { day += t * w; dw += w; } else if (face < -0.2) { night += t * w; nw += w; }
+        open += (1 - ice[c]) * w;
+        if (t < lo) lo = t;
+        if (t > hi) hi = t;
+      }
+    }
+    C.dayT = day / dw; C.nightT = night / nw; C.open = open; C.coldest = lo; C.hottest = hi;
+    C.noon = (T[(NY / 2) * NX + NX / 2] + T[(NY / 2 - 1) * NX + NX / 2 - 1]) / 2;       // the point under the star
+    // how far the open water reaches from the point under the star: north along the meridian, east and west along the equator
+    const reach = (di, dj) => {
+      let i = NX / 2, j = NY / 2, n = 0;
+      while (n < NX && j < NY && ice[j * NX + ((i % NX) + NX) % NX] < 0.5) { i += di; j += dj; n++; }
+      return n * (di ? 360 / NX : 180 / NY);
+    };
+    C.north = reach(0, 1); C.east = reach(1, 0); C.west = reach(-1, 0);
+  }
+  // let it settle before anyone looks
+  C.settle = function (seconds) { for (let n = Math.round(seconds / STEP); n > 0; n--) C.step(STEP); measure(); return C; };
+  measure();
+  return C;
+}
+/* </sim> */
+
+/* ---------- setting up ----------
+ * In the address, besides what every piece takes:  ?air=0..1 starts with thinner or thicker air;  ?az= ?el= ?dist=
+ * hold the camera still;  ?flare=N starts with a flare N seconds old;  ?heat shows temperature instead of the
+ * picture;  ?bytes carries the cloud in 8 bits even where the card could do 16. */
+const st = Kit.stage({ gl: true }), gl = st.gl;
+if (!gl) throw new Error('WebGL2 is needed');
+const embed = Kit.embed;
+const climate = makeClimate(Kit.num('air', 0.5)).settle(44);
+
+function shader(vs, fs) {
+  const make = (type, src) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(s), at = parseInt((/\d+:(\d+)/.exec(log) || [])[1] || '0', 10);
+      throw new Error(log + ' > ' + (src.split('\n')[at - 1] || '').trim());
+    }
+    return s;
+  };
+  const p = gl.createProgram();
+  gl.attachShader(p, make(gl.VERTEX_SHADER, vs)); gl.attachShader(p, make(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const at = {};
+  return { use() { gl.useProgram(p); return this; }, u(name) { return name in at ? at[name] : (at[name] = gl.getUniformLocation(p, name)); } };
+}
+function texture(unit, w, h, internal, format, type, data, wrapS, filter) {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, data);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapS); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+const HEAD = '#version 300 es\nprecision highp float;\nprecision highp sampler2D;\nconst float TAU = 6.28318530718, PI = 3.14159265359;\n';
+const FULL = '#version 300 es\nvoid main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }';
+const none = gl.createVertexArray();
+const f4 = (x) => x.toFixed(5);
+
+/* texture units: 0 and 1 the climate (two moments, eased between), 2 cloud being read, 3 noise, 4 the planet's picture, 5 cloud being written */
+
+// a tile of repeating noise, used for everything ragged: ice edges, floes, cloud texture, eddies, aurora curtains
+(function noiseTile() {
+  const N = 256, d = new Uint8Array(N * N * 4);
+  let a = 20261130;
+  const rnd = () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const layer = (period) => {
+    const g = new Float32Array(period * period);
+    for (let i = 0; i < g.length; i++) g[i] = rnd();
+    return (x, y) => {
+      const fx = x * period / N, fy = y * period / N, ix = Math.floor(fx), iy = Math.floor(fy);
+      let tx = fx - ix, ty = fy - iy;
+      tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+      const i0 = ix % period, i1 = (ix + 1) % period, j0 = iy % period, j1 = (iy + 1) % period;
+      const p = g[j0 * period + i0], q = g[j0 * period + i1], r = g[j1 * period + i0], s = g[j1 * period + i1];
+      return p + (q - p) * tx + (r - p) * ty + (p - q - r + s) * tx * ty;
+    };
+  };
+  const o = [4, 8, 16, 32, 64, 128, 8, 16, 32].map(layer);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const i = (y * N + x) * 4;
+      d[i] = 255 * (0.6 * o[0](x, y) + 0.4 * o[1](x, y));                                             // broad and smooth
+      d[i + 1] = 255 * (0.5 * o[1](x, y) + 0.27 * o[2](x, y) + 0.15 * o[3](x, y) + 0.08 * o[4](x, y));  // billowy
+      const ridge = 0.5 * o[6](x, y) + 0.3 * o[7](x, y) + 0.2 * o[8](x, y);
+      d[i + 2] = 255 * (1 - Math.min(1, Math.abs(2 * ridge - 1) * 2.6));                              // thin lines: cracks in ice
+      d[i + 3] = 255 * (0.45 * o[3](x, y) + 0.33 * o[4](x, y) + 0.22 * o[5](x, y));                     // fine grain
+    }
+  }
+  texture(3, N, N, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, d, gl.REPEAT, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+})();
+
+// the climate as a picture: ice in red, temperature in green (-200 to +80 °C), cloud in blue
+const bytes = new Uint8Array(NC * 4), softA = new Float32Array(NC), softB = new Float32Array(NC);
+function soften(field) {                             // a 1-2-1 blur, across and then up
+  let from = field, to = softA;
+  for (let pass = 0; pass < 1; pass++) {
+    for (let j = 0; j < NY; j++) for (let i = 0, r = j * NX; i < NX; i++) to[r + i] = (from[r + (i + NX - 1) % NX] + 2 * from[r + i] + from[r + (i + 1) % NX]) / 4;
+    from = to; to = to === softA ? softB : softA;
+    for (let j = 0; j < NY; j++) { const up = j + 1 < NY ? NX : 0, dn = j > 0 ? -NX : 0; for (let i = 0, r = j * NX; i < NX; i++) to[r + i] = (from[r + i + dn] + 2 * from[r + i] + from[r + i + up]) / 4; }
+    from = to; to = to === softA ? softB : softA;
+  }
+  return from;
+}
+const moments = [0, 1].map((u) => texture(u, NX, NY, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, null, gl.REPEAT, gl.LINEAR));
+let newest = 1;                                      // which unit holds the later of the two moments
+function pushClimate() {
+  let soft = soften(climate.ice);
+  for (let c = 0, o = 0; c < NC; c++, o += 4) { bytes[o] = soft[c] * 255; bytes[o + 1] = Math.max(0, Math.min(255, (climate.T[c] + 200) / 280 * 255)); bytes[o + 3] = 255; }
+  soft = soften(climate.cloud);
+  for (let c = 0, o = 2; c < NC; c++, o += 4) bytes[o] = Math.min(1, soft[c]) * 255;
+  newest = 1 - newest;
+  gl.activeTexture(gl.TEXTURE0 + newest); gl.bindTexture(gl.TEXTURE_2D, moments[newest]);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NX, NY, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+}
+pushClimate(); pushClimate();
+
+/* ---------- weather: cloud carried round by the laid-down winds ---------- */
+const CW = 512, CH = 256;
+const floaty = !Kit.query.has('bytes') && (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+const sky = [0, 1].map(() => {
+  const t = floaty ? texture(5, CW, CH, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, null, gl.REPEAT, gl.LINEAR)
+    : texture(5, CW, CH, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, null, gl.REPEAT, gl.LINEAR);
+  const f = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  return { t, f };
+});
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+let skyNow = 0;
+const WINDS = `
+float jetAt(float lat) { float a = lat / ${f4(WIND.jetWide)}, b = (abs(lat) - ${f4(WIND.backLat)}) / ${f4(WIND.backWide)}; return ${f4(WIND.jet)} * (exp(-a * a) - ${f4(WIND.back)} * exp(-b * b)); }
+vec2 windAt(float lon, float lat) {            // the same pattern the climate uses, written again for the graphics card
+  float cl = cos(lat), sl = sin(lat), dl = lon - (${f4(WIND.gyreLon)}), cg = ${f4(Math.cos(WIND.gyreLat))};
+  vec2 w = vec2(jetAt(lat) + ${f4(WIND.flow)} * sin(lon), ${f4(WIND.flow)} * sl * cos(lon));
+  for (int k = 0; k < 2; k++) {
+    float s = k == 0 ? 1.0 : -1.0, sg = s * ${f4(Math.sin(WIND.gyreLat))};
+    float cd = sl * sg + cl * cg * cos(dl);
+    float psi = -s * ${f4(WIND.gyre / (WIND.gyreSize * WIND.gyreSize))} * exp(-(1.0 - cd) / ${f4(WIND.gyreSize * WIND.gyreSize)});
+    w.x -= psi * (cl * sg - sl * cg * cos(dl));
+    w.y += psi * (-cg * sin(dl)) * cl / max(cl, 0.15);
+  }
+  return w;
+}`;
+const weather = shader(FULL, HEAD + WINDS + `
+uniform sampler2D u_prev, u_s0, u_s1, u_noise;
+uniform float u_mix, u_dt, u_wind, u_time;
+out vec4 frag;
+void main() {
+  vec2 uv = gl_FragCoord.xy / vec2(${CW}.0, ${CH}.0);
+  float lon = (uv.x - 0.5) * TAU, lat = (uv.y - 0.5) * PI;
+  vec2 w = windAt(lon, lat) * u_wind;
+  // eddies: a slowly drifting field of small whirls on top of the big pattern
+  vec2 q = uv * vec2(6.0, 3.0) + vec2(u_time * 0.003, 0.0);
+  const float e = 1.0 / 128.0;
+  float gx = texture(u_noise, q + vec2(e, 0.0)).r - texture(u_noise, q - vec2(e, 0.0)).r;
+  float gy = texture(u_noise, q + vec2(0.0, e)).r - texture(u_noise, q - vec2(0.0, e)).r;
+  w += vec2(-gy, gx) * 0.55 * (0.4 + u_wind);
+  float cl = max(cos(lat), 0.12);
+  vec2 step = vec2(w.x / (cl * TAU), w.y / PI) * u_dt, lo = vec2(0.0, 0.5 / ${CH}.0), hi = vec2(1.0, 1.0 - 0.5 / ${CH}.0);
+  vec2 d = vec2(texture(u_prev, clamp(uv - step * ${f4(CLOUD_DRIFT)}, lo - 9.0, hi + vec2(9.0, 0.0))).r, texture(u_prev, clamp(uv - step, lo - 9.0, hi + vec2(9.0, 0.0))).g);
+  vec4 s = mix(texture(u_s0, uv), texture(u_s1, uv), u_mix);
+  float along = (lon - 1.25 * abs(lat)) / TAU;                                                         // bands lie swept back from the equator
+  float puff = texture(u_noise, vec2(along * 9.0 - u_time * 0.0035, lat * 2.1 + u_time * 0.001)).g;    // where it happens to be building today
+  float fine = texture(u_noise, vec2(along * 30.0 - u_time * 0.006, lat * 6.5)).a;
+  float want = s.b * smoothstep(0.51, 0.64, puff * 0.72 + fine * 0.28) * 1.35;
+  d.r += (want - d.r) * (1.0 - exp(-u_dt / 4.0));
+  d.g += (d.r - d.g) * (1.0 - exp(-u_dt / 16.0));     // a thin high veil that outlasts the cloud below and streams off downwind
+  frag = vec4(clamp(d, 0.0, 1.0), 0.0, 1.0);
+}`);
+function blow(dt, time, wind, mix) {
+  const from = sky[skyNow], to = sky[1 - skyNow];
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, from.t);
+  gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, to.f);
+  gl.viewport(0, 0, CW, CH);
+  gl.disable(gl.BLEND);
+  weather.use();
+  gl.uniform1i(weather.u('u_prev'), 2); gl.uniform1i(weather.u('u_s0'), 1 - newest); gl.uniform1i(weather.u('u_s1'), newest); gl.uniform1i(weather.u('u_noise'), 3);
+  gl.uniform1f(weather.u('u_mix'), mix); gl.uniform1f(weather.u('u_dt'), dt); gl.uniform1f(weather.u('u_wind'), wind); gl.uniform1f(weather.u('u_time'), time);
+  gl.bindVertexArray(none);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  skyNow = 1 - skyNow;
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, sky[skyNow].t);
+}
+// a minute of weather before anyone looks, so the cloud shield is already turning
+for (let n = 0; n < 240; n++) blow(0.25, -60 + n * 0.25, climate.wind, 1);
+
+/* ---------- the planet, the air round it, and the star ---------- */
+const planet = shader(FULL, HEAD + `
+uniform vec2 u_res;
+uniform vec3 u_eye, u_right, u_up, u_fwd;
+uniform vec2 u_off;
+uniform float u_tan, u_mix, u_time, u_air, u_aurora, u_heat;
+uniform vec3 u_light;          // the starlight just now: colour times strength
+uniform vec3 u_flare;          // where on the star's face a flare is (in star radii), and how bright
+uniform sampler2D u_s0, u_s1, u_cloud, u_noise;
+out vec4 frag;
+const vec3 SUN = vec3(1.0, 0.0, 0.0);
+const float STAR_R = 0.0147;    // Proxima's radius as seen from its planet, in radians: its true size in that sky
+
+// the noise tile laid on the sphere from three sides, so nothing pinches at the poles
+vec4 tri(vec3 p, float s) {
+  vec3 w = abs(p); w *= w; w *= w; w /= (w.x + w.y + w.z);
+  return texture(u_noise, p.yz * s) * w.x + texture(u_noise, p.zx * s + 0.37) * w.y + texture(u_noise, p.xy * s + 0.71) * w.z;
+}
+// aurora: an oval round each pole and a looser crown over the night side, both rippling
+float auroraAt(vec3 n, float mu, out float red) {
+  float lon = atan(-n.z, n.x) / TAU, colat = acos(clamp(abs(n.y), 0.0, 1.0));
+  float d = (colat - 0.40 - 0.13 * u_aurora - 0.05 * sin(lon * TAU * 2.0 + u_time * 0.11) - 0.025 * sin(lon * TAU * 5.0 - u_time * 0.07)) / 0.055;
+  float oval = exp(-d * d);
+  float side = n.y > 0.0 ? 0.0 : 0.43;                                                                  // the two hemispheres are not mirror images
+  float rays = texture(u_noise, vec2(lon * 26.0 + u_time * 0.012 + side, colat * 2.2 - u_time * 0.007)).a;       // fine upright rays
+  float swell = texture(u_noise, vec2(lon * 4.0 - u_time * 0.006 + side, 0.31 + side + u_time * 0.004)).g;       // brighter and dimmer stretches
+  float blot = texture(u_noise, vec2(lon * 3.0 + u_time * 0.002 + side, colat * 1.1 + side + u_time * 0.003)).g;   // soft patches of glow further out
+  float out2 = (colat - 0.8) / 0.3;
+  float crown = (1.0 - smoothstep(-0.5, 0.0, mu)) * smoothstep(0.5, 0.72, blot) * exp(-out2 * out2) * u_aurora * 0.5;
+  red = 1.0 - smoothstep(-1.3, 0.5, d);
+  return (oval * (0.3 + 1.5 * smoothstep(0.3, 0.72, swell)) * (0.45 + 1.1 * rays) + crown * 0.8) * 0.5;
+}
+vec3 heatMap(float t) {         // a way of checking the climate by eye: ?heat
+  vec3 c = mix(vec3(0.0, 0.0, 0.08), vec3(0.05, 0.1, 0.6), smoothstep(-200.0, -110.0, t));
+  c = mix(c, vec3(0.2, 0.75, 0.9), smoothstep(-110.0, -40.0, t));
+  c = mix(c, vec3(1.0), smoothstep(-40.0, -2.0, t));
+  c = mix(c, vec3(1.0, 0.75, 0.2), smoothstep(-2.0, 15.0, t));
+  return mix(c, vec3(0.85, 0.1, 0.05), smoothstep(15.0, 60.0, t));
+}
+void main() {
+  vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (0.5 * u_res.y) - u_off;
+  vec3 rd = normalize(u_fwd + (p.x * u_right + p.y * u_up) * u_tan);
+  float b = dot(u_eye, rd), tca = -b;                       // tca: how far along the ray it passes closest to the planet's centre
+  float h2 = b * b - dot(u_eye, u_eye) + 1.0;               // positive where the ray meets the surface
+  vec3 pc = u_eye + rd * tca;
+  float rc = length(pc), px = max(tca, 0.0) * u_tan * 2.0 / u_res.y;
+  float sunward = rd.x;
+  vec3 col = vec3(0.0);
+  float alpha = 0.0;
+
+  // --- the star, wherever the planet is not in front of it
+  float ang = length(rd.yz);                                 // the sine of the angle between this ray and the star
+  if (sunward > 0.0 && ang < STAR_R * 16.0 && !(h2 > 0.0 && tca > 0.0)) {
+    float r = ang / STAR_R;
+    vec2 sp = vec2(rd.z, rd.y) / STAR_R;
+    float hot = u_flare.z / (1.0 + dot(sp - u_flare.xy, sp - u_flare.xy) * 2.5);
+    float disc = clamp((1.0 - r) * STAR_R / max(u_tan * 2.0 / u_res.y, 1e-6) + 0.5, 0.0, 1.0);
+    if (disc > 0.0) {
+      float m = sqrt(max(1.0 - r * r, 0.0));
+      vec3 face = mix(vec3(0.62, 0.11, 0.03), vec3(1.0, 0.55, 0.2), m) * (0.3 + 0.7 * m);   // darker and redder towards its edge
+      face *= 0.78 + 0.44 * texture(u_noise, sp * 0.31 + u_time * 0.002).g;
+      face *= 1.0 - 0.6 * (1.0 - smoothstep(0.1, 0.3, length(sp - vec2(-0.32, 0.26)))) - 0.5 * (1.0 - smoothstep(0.05, 0.17, length(sp - vec2(0.36, -0.41))));
+      face += vec3(0.7, 0.82, 1.0) * u_flare.z * 5.0 * exp(-dot(sp - u_flare.xy, sp - u_flare.xy) * 26.0);
+      col = face * 2.2 * disc; alpha = disc;
+    }
+    float fade = 1.0 - smoothstep(9.0, 16.0, r);
+    float halo = (0.5 * exp(-max(r - 1.0, 0.0) * 0.9) + 0.07 / (1.0 + 0.12 * r * r)) * (1.0 - disc) * fade;
+    col += vec3(1.0, 0.36, 0.14) * halo + vec3(0.6, 0.75, 1.0) * hot * 0.9 * fade;
+    alpha = max(alpha, clamp(halo * 2.2 + hot * fade, 0.0, 1.0));
+  }
+
+  // --- the air seen edge-on above the limb: lit on the day side, a ring of fire when the star is behind, aurora at night
+  vec3 air = vec3(0.0);
+  float airA = 0.0;
+  if (tca > 0.0 && rc < 1.35 && rc > 1.0 - 2.0 * px) {
+    float hgt = max(rc - 1.0, 0.0), H = 0.006 + 0.02 * u_air;
+    vec3 pn = pc / rc;
+    float muT = dot(pn, SUN), dens = exp(-hgt / H) * (0.3 + 0.7 * u_air);
+    float lit = smoothstep(-0.3, 0.12, muT);
+    float ring = step(0.0, sunward) * exp(-ang * 5.5) * 2.2 * smoothstep(-0.55, -0.08, muT);
+    air = u_light * (vec3(0.85, 0.42, 0.36) * lit * 0.55 + vec3(1.0, 0.4, 0.18) * ring * 3.2) * dens;
+    float red, au = auroraAt(pn, muT, red);
+    float sheet = exp(-pow((hgt - 0.028) / 0.02, 2.0)) + 0.45 * exp(-hgt / 0.05);
+    air += mix(vec3(0.2, 1.0, 0.45), vec3(0.95, 0.2, 0.42), clamp(red * 0.5 + smoothstep(0.03, 0.09, hgt) * 0.6, 0.0, 1.0)) * au * sheet * u_aurora * (1.0 - 0.9 * lit) * 1.5;
+    airA = clamp(dot(air, vec3(0.6)) * 2.0, 0.0, 1.0);
+  }
+
+  // --- the surface
+  float cover = clamp((1.0 - rc) / max(px, 1e-6) + 0.5, 0.0, 1.0) * step(0.0, tca);     // 1 on the disc, fading over one pixel at its edge
+  if (cover > 0.0) {
+    vec3 n = normalize(u_eye + rd * (tca - sqrt(max(h2, 0.0)))), v = -rd;
+    float mu = n.x;                                          // how high the star stands here
+    float cl = max(sqrt(1.0 - n.y * n.y), 0.05);
+    vec2 uv = vec2(atan(-n.z, n.x) / TAU + 0.5, asin(clamp(n.y, -1.0, 1.0)) / PI + 0.5);
+    vec4 s = mix(texture(u_s0, uv), texture(u_s1, uv), u_mix);
+    float temp = s.g * 280.0 - 200.0;
+    vec4 n1 = tri(n, 2.3), n2 = tri(n, 9.5);
+    float day = smoothstep(-0.11, 0.2, mu);                 // the soft edge of the light: the star is a wide disc, and the air bends it round
+    float direct = max(mu, 0.0) * 0.82 + 0.18 * day;
+
+    // ice: the climate's edge is soft and coarse; break it into floes and leads
+    float f = s.r + (n1.g - 0.5) * 0.36 + (n2.g - 0.5) * 0.17;
+    float icy = smoothstep(0.46, 0.54, f);
+    float margin = smoothstep(0.3, 0.5, s.r) * (1.0 - smoothstep(0.75, 1.0, s.r));
+    float lead = smoothstep(0.7, 0.95, n2.b) * margin + smoothstep(0.8, 0.97, n1.b) * 0.6 * icy;
+    vec3 ice = mix(vec3(0.60, 0.65, 0.76), vec3(0.87, 0.87, 0.88), smoothstep(0.28, 0.74, n1.r)) * (0.88 + 0.22 * n2.a);
+    ice = mix(ice, vec3(0.50, 0.57, 0.66), margin * 0.5);    // young grey ice near the water
+    ice = mix(ice, vec3(0.08, 0.11, 0.16), lead * 0.8);
+    vec3 sea = vec3(0.010, 0.022, 0.05) + vec3(0.03, 0.12, 0.16) * smoothstep(0.02, 0.44, f);      // paler round the rim, where slush and meltwater lie: the iris
+    vec3 ground = mix(sea, ice, icy);
+
+    // cloud, its shadow on what is below, and its own shading
+    vec3 ts = SUN - n * mu;
+    vec3 east = vec3(n.z, 0.0, -n.x) / cl, north = vec3(-n.y * n.x, cl * cl, -n.y * n.z) / cl;
+    vec2 sunUV = vec2(dot(ts, east) / (cl * TAU), dot(ts, north) / PI);
+    vec4 cd = texture(u_cloud, uv);
+    float shade = texture(u_cloud, uv + sunUV * (0.014 / max(mu, 0.12))).r;
+    float deeper = texture(u_cloud, uv + sunUV * 0.028).r;
+    float body = cd.r * (0.8 + 0.5 * n2.g);
+    float cloud = smoothstep(0.18, 0.5, body), thick = smoothstep(0.4, 1.0, body);
+    float veil = smoothstep(0.08, 0.55, cd.g) * 0.32 * (1.0 - cloud);
+    float self = 1.0 - clamp((deeper - cd.r) * 2.6, -0.25, 0.55);
+
+    vec3 skyGlow = vec3(0.19, 0.16, 0.22) * day * (0.3 + 0.7 * u_air);
+    vec3 lit = u_light * direct * (1.0 - 0.62 * smoothstep(0.12, 0.6, shade) * (1.0 - cloud));
+    vec3 c = ground * (lit + skyGlow);
+    // the star's glint on open water: the bright point in the eye, and a wide sheen round it
+    vec3 hv = normalize(SUN + v), nw = normalize(n + (n2.rga - 0.5) * 0.05);
+    float glint = pow(max(dot(nw, hv), 0.0), 700.0) * 9.0 + pow(max(dot(n, hv), 0.0), 90.0) * 0.12;
+    c += u_light * glint * day * (1.0 - icy) * (1.0 - 0.8 * smoothstep(0.1, 0.5, shade));
+    c += sea * 6.0 * pow(1.0 - max(dot(n, v), 0.0), 4.0) * skyGlow * (1.0 - icy);
+    vec3 cloudCol = mix(vec3(0.9, 0.9, 0.94), vec3(1.12), thick) * (u_light * (direct * 0.9 + 0.1 * day) * self + skyGlow * 1.5);
+    c = mix(c, u_light * direct * 0.95 + skyGlow, veil);
+    c = mix(c, cloudCol, cloud * 0.95);
+
+    // night: starlight, and whatever the aurora overhead throws down
+    float red, au = auroraAt(n, mu, red);
+    vec3 glow = mix(vec3(0.2, 1.0, 0.45), vec3(0.95, 0.2, 0.42), red * 0.6) * au * u_aurora * (1.0 - 0.92 * day);
+    vec3 under = mix(ground, vec3(0.75), cloud * 0.9);
+    c += under * (vec3(0.010, 0.012, 0.02) + vec3(0.1, 0.5, 0.25) * 0.5 * u_aurora * (1.0 - smoothstep(-0.3, 0.2, mu)) * 0.16);
+    c += glow * 0.85;
+    // the red band where day gives out
+    c += under * vec3(0.62, 0.13, 0.07) * smoothstep(-0.2, -0.02, mu) * (1.0 - smoothstep(-0.02, 0.2, mu)) * (0.25 + 0.75 * u_air) * u_light.r * 0.55;
+    // air between us and the ground, thickest towards the limb
+    float graze = 1.0 - max(dot(n, v), 0.0);
+    c = mix(c, u_light * vec3(0.95, 0.58, 0.52) * day * 0.8, graze * graze * graze * (0.2 + 0.6 * u_air));
+    if (u_heat > 0.5) c = heatMap(temp) * (0.6 + 0.4 * icy);
+    col = mix(col + air, c, cover);
+    alpha = mix(max(alpha, airA), 1.0, cover);
+  } else {
+    col += air; alpha = max(alpha, airA);
+  }
+  frag = vec4(sqrt(1.0 - exp(-col * 1.2)), alpha);
+}`);
+const compose = shader(FULL, HEAD + `
+uniform sampler2D u_pic; uniform vec2 u_res; out vec4 frag;
+void main() { vec4 c = texture(u_pic, gl_FragCoord.xy / u_res); frag = vec4(c.rgb * c.rgb, c.a); }`);
+const finish = shader(FULL, HEAD + `
+uniform vec2 u_res; uniform float u_time; out vec4 frag;
+void main() {
+  vec2 q = gl_FragCoord.xy / u_res - 0.5;
+  float g = fract(sin(dot(gl_FragCoord.xy + fract(u_time) * 61.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+  frag = vec4(vec3(1.0 - 0.55 * dot(q, q) + g * 0.07), 1.0);
+}`);
+
+/* ---------- the sky behind: stars, with Alpha Centauri A and B as the bright close pair they would be from there ---------- */
+const CEN = (() => { const d = [-0.771, 0.03, 0.636], l = Math.hypot(d[0], d[1], d[2]); return d.map((x) => x / l); })();
+const stars = (function () {
+  let a = 4242;
+  const rnd = () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const COUNT = 2600, d = new Float32Array((COUNT + 2) * 5);
+  for (let i = 0; i < COUNT; i++) {
+    let x, y, z;
+    do { x = rnd() * 2 - 1; y = rnd() * 2 - 1; z = rnd() * 2 - 1; } while (x * x + y * y + z * z > 1 || x * x + y * y + z * z < 0.01);
+    if (i % 5 < 2) { const k = 0.28 * (rnd() + rnd() - 1); const t = 0.5 * x + 0.3 * z; y = y * 0.0 + k + t * 0.7; }      // two in five lie along a band: the Milky Way
+    const l = Math.hypot(x, y, z);
+    d.set([x / l, y / l, z / l, Math.pow(rnd(), 3.2), rnd()], i * 5);
+  }
+  const side = [CEN[2], 0, -CEN[0]], sl = Math.hypot(side[0], side[2]);
+  d.set([CEN[0], CEN[1], CEN[2], 1.6, 0.56], COUNT * 5);                                        // A: a little yellower than white
+  d.set([CEN[0] + side[0] / sl * 0.0026, CEN[1] + 0.0011, CEN[2] + side[2] / sl * 0.0026, 1.35, 0.12], (COUNT + 1) * 5);   // B: orange
+  const buf = gl.createBuffer(), vao = gl.createVertexArray();
+  gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16);
+  gl.bindVertexArray(null);
+  const prog = shader(`#version 300 es
+layout(location=0) in vec4 a_star;
+layout(location=1) in float a_tint;
+uniform vec3 u_right, u_up, u_fwd; uniform vec2 u_off; uniform float u_tan, u_aspect, u_px;
+out vec3 v_col;
+void main() {
+  float z = dot(a_star.xyz, u_fwd), m = a_star.w;
+  vec2 p = vec2(dot(a_star.xyz, u_right), dot(a_star.xyz, u_up)) / (max(z, 1e-4) * u_tan) + u_off;
+  gl_Position = z > 0.02 ? vec4(p.x / u_aspect, p.y, 0.0, 1.0) : vec4(2.0, 2.0, 0.0, 1.0);
+  gl_PointSize = max(1.7, (1.5 + 3.6 * m * m) * u_px);
+  v_col = mix(vec3(1.0, 0.8, 0.62), vec3(0.72, 0.83, 1.0), a_tint) * (0.45 + 1.0 * m);
+}`, HEAD + `
+in vec3 v_col; out vec4 frag;
+void main() { float a = max(0.0, 1.0 - length(gl_PointCoord - 0.5) * 2.0); frag = vec4(v_col * a * a, 0.0); }`);
+  return { vao, prog, n: COUNT + 2 };
+})();
+
+/* ---------- where we watch from ---------- */
+const view = { az: 0, el: 0, dist: Kit.num('dist', embed ? 5.6 : 6.3), eye: [0, 0, 0], right: [0, 0, 0], up: [0, 0, 0], fwd: [0, 0, 0], tan: 0.268, off: [0, 0] };
+const fixedView = Kit.query.has('az') || Kit.query.has('el');
+const YEAR = 170;                                               // seconds for the camera to drift once round, left alone
+const autoAz = (t) => 0.38 + t * TAU / YEAR, autoEl = (t) => 0.15 + 0.2 * Math.sin(t * TAU / 113);
+const t0 = Kit.num('t', 0);
+view.az = Kit.num('az', embed ? 0.5 : autoAz(t0)); view.el = Kit.num('el', embed ? 0.2 : autoEl(t0));
+let touched = -1e9, dragging = null;
+function aim() {
+  const ce = Math.cos(view.el), se = Math.sin(view.el), d = view.dist;
+  view.eye = [d * ce * Math.cos(view.az), d * se, -d * ce * Math.sin(view.az)];
+  const f = view.fwd = view.eye.map((x) => -x / d);
+  const r = [-f[2], 0, f[0]], rl = Math.hypot(r[0], r[2]) || 1;                                 // forwards crossed with north
+  view.right = [r[0] / rl, 0, r[2] / rl];
+  const R = view.right;
+  view.up = [R[1] * f[2] - R[2] * f[1], R[2] * f[0] - R[0] * f[2], R[0] * f[1] - R[1] * f[0]];
+  view.tan = 0.268 * Math.max(1, 0.8 / (st.w / st.h));                                           // keep the whole planet in a tall narrow window
+  view.off = embed || st.w / st.h < 1.3 ? [0, 0] : [0.17, 0.05];                                 // otherwise it sits a little right and up, clear of the words
+}
+st.canvas.style.cursor = 'grab';
+st.canvas.style.touchAction = 'none';
+st.canvas.addEventListener('pointerdown', (e) => {
+  st.canvas.setPointerCapture(e.pointerId);
+  dragging = { x: e.clientX, y: e.clientY, moved: 0, at: performance.now() };
+});
+st.canvas.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  const dx = e.clientX - dragging.x, dy = e.clientY - dragging.y;
+  dragging.x = e.clientX; dragging.y = e.clientY; dragging.moved += Math.abs(dx) + Math.abs(dy);
+  if (dragging.moved < 5) return;
+  view.az -= dx * 0.0052; view.el = Kit.clamp(view.el + dy * 0.0052, -1.4, 1.4);
+  touched = performance.now();
+});
+const letGo = (e) => {
+  if (dragging && dragging.moved < 5 && e.type === 'pointerup' && performance.now() - dragging.at < 500) flareNow(1.2);
+  dragging = null;
+};
+st.canvas.addEventListener('pointerup', letGo);
+st.canvas.addEventListener('pointercancel', letGo);
+st.canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  view.dist = Kit.clamp(view.dist * Math.exp(e.deltaY * 0.001), 2.3, 14);
+}, { passive: false });
+
+/* ---------- flares: light at once, particles later ---------- */
+// The light of a flare reaches the planet with the rest of the starlight. The charged particles thrown out with it
+// travel far slower and would take hours; here they take a few seconds, and then the aurora brightens for a while.
+const flares = [];
+let nextFlare = t0 + Kit.range(9, 20), now = t0;
+function flareNow(strength, ago) {
+  flares.push({ at: now - (ago || 0), s: strength, wait: Kit.range(5, 8), x: Kit.range(-0.55, 0.55), y: Kit.range(-0.55, 0.55), heard: !!ago, lit: !!ago });
+  if (flares.length > 6) flares.shift();
+}
+if (Kit.query.has('flare')) flareNow(1.3, Kit.num('flare', 9));          // ?flare=9: start with one that went off nine seconds ago
+const star = { flash: 0, aurora: 0, x: 0, y: 0 };
+function starNow(t) {
+  star.flash = 0; star.aurora = 0;
+  for (const f of flares) {
+    const x = t - f.at;
+    if (x < 0) continue;
+    const flash = f.s * (1 - Math.exp(-x / 0.12)) * Math.exp(-x / 1.7);
+    if (flash > star.flash) { star.flash = flash; star.x = f.x; star.y = f.y; }
+    const y = x - f.wait;
+    if (y > 0) star.aurora = Math.max(star.aurora, f.s * Kit.smooth(0, 1.6, y) * Math.exp(-Math.max(0, y - 6) / 7));
+  }
+}
+
+/* ---------- the dial ---------- */
+let airShown = performance.now();
+const gauge = embed ? null : (() => {
+  const el = document.createElement('div');
+  el.id = 'air'; el.className = 'sw-note';
+  el.innerHTML = '<span class="temps"></span><br>thin air<span class="track"><span class="knob"></span></span>thick air';
+  document.body.appendChild(el);
+  return { el, temps: el.querySelector('.temps'), knob: el.querySelector('.knob') };
+})();
+const label = embed ? null : (() => {
+  const el = document.createElement('div');
+  el.id = 'cen'; el.className = 'sw-note'; el.textContent = 'Alpha Centauri A and B';
+  document.body.appendChild(el);
+  return el;
+})();
+function turnDial(by) {
+  climate.air = Kit.clamp(Math.round((climate.air + by) * 10) / 10, 0, 1);
+  airShown = performance.now();
+}
+Kit.key('arrowleft', () => turnDial(-0.1));
+Kit.key('arrowright', () => turnDial(0.1));
+addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'h' && gauge) { const off = gauge.el.style.display === 'none'; gauge.el.style.display = off ? '' : 'none'; label.style.display = off ? '' : 'none'; } });
+const degrees = (t) => (t > 0 ? '+' : '−') + Math.abs(Math.round(t)) + ' °C';
+function showDial() {
+  if (!gauge) return;
+  gauge.temps.textContent = `under the star ${degrees(climate.noon)}   far side ${degrees(climate.nightT)}`;
+  gauge.knob.style.left = (climate.air * 100) + '%';
+}
+
+/* ---------- sound ---------- */
+// A wind that follows the jet, a low hum for the star, a crackle and swell for a flare, a high shimmer when its
+// particles arrive and the aurora brightens, and a falling chirp when the edge of the ice moves.
+let voice = null;
+function buildSound(ctx, out) {
+  const room = Kit.reverb(ctx, 3.4), wet = ctx.createGain();
+  wet.gain.value = 0.42; room.connect(wet); wet.connect(out);
+  const nb = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate), nd = nb.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const noise = ctx.createBufferSource();
+  noise.buffer = nb; noise.loop = true; noise.start();
+  const band = (type, freq, q, to) => { const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q; const g = ctx.createGain(); g.gain.value = 0; noise.connect(f); f.connect(g); g.connect(to); return g; };
+  const low = band('bandpass', 300, 0.6, out), high = band('bandpass', 950, 1.1, out), crackle = band('highpass', 2200, 0.5, out);
+  crackle.connect(room);
+  const hum = ctx.createGain();
+  hum.gain.value = 0.022; hum.connect(out);
+  for (const f of [55, 82.6, 55.35]) { const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f; o.connect(hum); o.start(); }
+  let crackleFree = 0;
+  const tone = (freq, pan) => {
+    const o = ctx.createOscillator(), g = ctx.createGain(), p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    o.type = 'sine'; o.frequency.value = freq; g.gain.value = 0; o.connect(g);
+    if (p) { p.pan.value = pan; g.connect(p); p.connect(out); p.connect(room); } else { g.connect(out); g.connect(room); }
+    return { o, g };
+  };
+  return {
+    wind(strength, at) {
+      const s = strength * strength;
+      low.gain.setTargetAtTime(0.01 + 0.058 * s, at, 0.8); high.gain.setTargetAtTime(0.003 + 0.023 * s, at, 0.8);
+    },
+    flare(at, strength) {
+      const k = Math.min(1.5, strength), curve = new Float32Array(48);
+      for (let i = 0; i < 48; i++) curve[i] = (i % 2 ? Math.random() : Math.random() * 0.3) * Math.pow(1 - i / 48, 1.6) * 0.05 * k;
+      if (at > crackleFree) { crackle.gain.setValueCurveAtTime(curve, at, 1.7); crackleFree = at + 1.75; }
+      const v = tone(196, 0);
+      v.o.frequency.setValueAtTime(196, at); v.o.frequency.exponentialRampToValueAtTime(392, at + 0.35);
+      v.g.gain.setValueAtTime(0, at); v.g.gain.linearRampToValueAtTime(0.05 * k, at + 0.2); v.g.gain.exponentialRampToValueAtTime(0.0005, at + 3.2);
+      v.o.start(at); v.o.stop(at + 3.4);
+    },
+    aurora(at, strength) {
+      const k = Math.min(1.5, strength);
+      [1318.5, 1568, 1760, 2093, 2349.3, 2637].forEach((f, i) => {
+        const o = ctx.createOscillator(), g = ctx.createGain(), quiver = ctx.createGain(), lfo = ctx.createOscillator(), depth = ctx.createGain(), peak = 0.011 * k;
+        o.type = 'sine'; o.frequency.value = f; g.gain.value = 0; quiver.gain.value = 0.6;
+        lfo.frequency.value = 2.3 + Math.random() * 4; depth.gain.value = 0.4; lfo.connect(depth); depth.connect(quiver.gain);
+        o.connect(g); g.connect(quiver); quiver.connect(out); quiver.connect(room);
+        const v = { o, g }, start = at + i * 0.22 * Math.random();
+        v.g.gain.setValueAtTime(0, start); v.g.gain.linearRampToValueAtTime(peak, start + 1.8);
+        v.g.gain.setValueAtTime(peak, start + 7); v.g.gain.linearRampToValueAtTime(0, start + 19);
+        v.o.start(start); lfo.start(start); v.o.stop(start + 19.5); lfo.stop(start + 19.5);
+      });
+    },
+    crack(at, pan) {
+      const v = tone(1900, pan);
+      v.o.frequency.setValueAtTime(1500 + Math.random() * 900, at); v.o.frequency.exponentialRampToValueAtTime(420, at + 0.38);
+      v.g.gain.setValueAtTime(0, at); v.g.gain.linearRampToValueAtTime(0.022, at + 0.015); v.g.gain.exponentialRampToValueAtTime(0.0004, at + 0.42);
+      v.o.start(at); v.o.stop(at + 0.5);
+    },
+  };
+}
+Kit.sound((ctx, out) => { voice = Object.assign(buildSound(ctx, out), { ctx }); });
+showDial();
+let lastOpen = climate.open, crackDue = 0;
+
+/* ---------- time ---------- */
+let owed = 0, weatherDt = 0, upload = false, shownAt = -1;
+const pace = Kit.pace({ start: 1, embed: 1, min: 0.5 });
+const pic = Kit.target(gl);
+
+function paintPlanet(t, w, h, light, flash, mix) {
+  pic.begin(w, h, 4);
+  gl.disable(gl.BLEND);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  planet.use();
+  gl.uniform2f(planet.u('u_res'), w, h);
+  gl.uniform3fv(planet.u('u_eye'), view.eye); gl.uniform3fv(planet.u('u_right'), view.right); gl.uniform3fv(planet.u('u_up'), view.up); gl.uniform3fv(planet.u('u_fwd'), view.fwd);
+  gl.uniform2fv(planet.u('u_off'), view.off);
+  gl.uniform1f(planet.u('u_tan'), view.tan); gl.uniform1f(planet.u('u_mix'), mix === undefined ? 1 : mix); gl.uniform1f(planet.u('u_time'), t);
+  gl.uniform1f(planet.u('u_air'), climate.air); gl.uniform1f(planet.u('u_aurora'), (0.07 + star.aurora) * (0.2 + 0.8 * Math.min(1, climate.air * 3)));     // aurora needs air to glow in gl.uniform1f(planet.u('u_heat'), Kit.query.has('heat') ? 1 : 0);
+  gl.uniform3fv(planet.u('u_light'), light); gl.uniform3f(planet.u('u_flare'), star.x, star.y, flash);
+  gl.uniform1i(planet.u('u_s0'), 1 - newest); gl.uniform1i(planet.u('u_s1'), newest); gl.uniform1i(planet.u('u_cloud'), 2); gl.uniform1i(planet.u('u_noise'), 3);
+  gl.bindVertexArray(none);
+  gl.enable(gl.SCISSOR_TEST);
+  const half = h / 2, patch = (x, y, r) => {            // x, y, r in half-heights from the middle of the picture
+    const x0 = Math.max(0, Math.floor(w / 2 + (x - r) * half)), y0 = Math.max(0, Math.floor(half + (y - r) * half));
+    const x1 = Math.min(w, Math.ceil(w / 2 + (x + r) * half)), y1 = Math.min(h, Math.ceil(half + (y + r) * half));
+    if (x1 > x0 && y1 > y0) { gl.scissor(x0, y0, x1 - x0, y1 - y0); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+  };
+  const d = view.dist, reach = 1.36;
+  patch(view.off[0], view.off[1], d > reach ? reach / Math.sqrt(d * d - reach * reach) / view.tan : 99);     // the planet and its air
+  if (view.fwd[0] > 0.05) {                              // the star, when we are facing it
+    patch(view.off[0] + view.right[0] / (view.fwd[0] * view.tan), view.off[1] + view.up[0] / (view.fwd[0] * view.tan), 0.0147 * 16.5 / (view.fwd[0] * view.tan));
+  }
+  gl.disable(gl.SCISSOR_TEST);
+  pic.end();
+}
+
+Kit.caption({
+  title: 'A World That Stares',
+  premise: 'Proxima b is real: the nearest planet beyond our own system, with a year of eleven days. It probably keeps one face to its star for ever. Nobody knows whether it has sea or air. If it has, it may look like this: ice all round, and one open eye of ocean under a sun that never moves.',
+  keys: 'drag: fly round  ·  ← →: thinner or thicker air  ·  click: a flare  ·  A: sound',
+  shy: true,
+});
+
+Kit.run({
+  step(dt, t) {
+    now = t + dt;
+    if (now >= nextFlare) { flareNow(Kit.range(0.6, 1.5)); nextFlare = now + Kit.range(24, 58); }
+    owed += dt; weatherDt += dt;
+    if (upload) { upload = false; pushClimate(); showDial(); shownAt = now; }
+    while (owed >= STEP) {
+      owed -= STEP;
+      climate.step(STEP);
+      upload = true;
+      if (voice && Kit.sounding) {
+        const at = voice.ctx.currentTime + 0.05;
+        voice.wind(climate.wind, at);
+        // the edge of the ice on the move
+        if (Math.abs(climate.open - lastOpen) > 0.0012 && now > crackDue) { voice.crack(at, Kit.range(-0.6, 0.6)); crackDue = now + Kit.range(0.5, 1.6); lastOpen = climate.open; }
+      } else lastOpen = climate.open;
+    }
+    for (const f of flares) {
+      try {
+        if (!f.heard && voice && Kit.sounding) { f.heard = true; voice.flare(voice.ctx.currentTime + 0.03, f.s); }
+        if (!f.lit && now - f.at > f.wait) { f.lit = true; if (voice && Kit.sounding) voice.aurora(voice.ctx.currentTime + 0.03, f.s); }
+      } catch (err) { console.warn(err); }
+    }
+  },
+  draw(t, real) {
+    pace.tick(real);
+    // left alone, the camera drifts round: day side, the edge of night, the far side with the star behind, and back
+    const idle = performance.now() - touched > 7000 && !dragging;
+    if (!fixedView && !embed && idle) { view.az += real * TAU / YEAR; view.el += (autoEl(t) - view.el) * Math.min(1, real * 0.35); }
+    if (embed && !fixedView) view.az = 0.5 + 0.22 * Math.sin(t * 0.07);
+    aim();
+    starNow(t);
+
+    const mix = Kit.clamp((t - shownAt) / STEP, 0, 1);              // how far the picture has eased from the last moment of the climate to this one
+    blow(Math.min(0.2, weatherDt), t, climate.wind, mix);
+    weatherDt = 0;
+
+    const w = Math.max(2, Math.round(st.w * pace.q)), h = Math.max(2, Math.round(st.h * pace.q));
+    const flash = star.flash, k = flash / (1 + flash);
+    const light = [1.34 * (1 + 0.9 * flash) * (1 - 0.16 * k), 0.88 * (1 + 1.55 * flash), 0.62 * (1 + 2.5 * flash)];     // a flare is far hotter than the star: its light is blue-white
+    paintPlanet(t, w, h, light, flash, mix);
+
+
+    gl.viewport(0, 0, st.w, st.h);
+    gl.clearColor(0.004, 0.005, 0.012, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    stars.prog.use();
+    gl.uniform3fv(stars.prog.u('u_right'), view.right); gl.uniform3fv(stars.prog.u('u_up'), view.up); gl.uniform3fv(stars.prog.u('u_fwd'), view.fwd);
+    gl.uniform2fv(stars.prog.u('u_off'), view.off);
+    gl.uniform1f(stars.prog.u('u_tan'), view.tan); gl.uniform1f(stars.prog.u('u_aspect'), st.w / st.h); gl.uniform1f(stars.prog.u('u_px'), st.h / 1080);
+    gl.bindVertexArray(stars.vao);
+    gl.drawArrays(gl.POINTS, 0, stars.n);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);                     // the planet's picture goes over the stars
+    compose.use();
+    gl.uniform1i(compose.u('u_pic'), 4); gl.uniform2f(compose.u('u_res'), st.w, st.h);
+    gl.bindVertexArray(none);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.blendFunc(gl.DST_COLOR, gl.ZERO);                               // darker corners and a little grain over everything
+    finish.use();
+    gl.uniform2f(finish.u('u_res'), st.w, st.h); gl.uniform1f(finish.u('u_time'), t);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.BLEND);
+
+    if (gauge) gauge.el.classList.toggle('on', performance.now() - airShown < 9000);
+    if (label) {                                                       // name the bright pair while it is in view and not behind the planet
+      const z = CEN[0] * view.fwd[0] + CEN[1] * view.fwd[1] + CEN[2] * view.fwd[2];
+      const sx = (CEN[0] * view.right[0] + CEN[2] * view.right[2]) / (z * view.tan), sy = (CEN[0] * view.up[0] + CEN[1] * view.up[1] + CEN[2] * view.up[2]) / (z * view.tan);
+      const behind = Math.hypot(sx, sy) < 1.15 / Math.sqrt(view.dist * view.dist - 1) / view.tan, x = sx + view.off[0], y = sy + view.off[1];
+      const seen = z > 0.2 && Math.abs(y) < 0.94 && Math.abs(x) < st.w / st.h * 0.9 && !behind;
+      label.classList.toggle('on', seen);
+      if (seen) { label.style.left = (0.5 + x / (st.w / st.h) * 0.5) * 100 + 'vw'; label.style.top = (0.5 - y * 0.5) * 100 + 'vh'; }
+    }
+  },
+});
+</script>
+</body>
+</html>

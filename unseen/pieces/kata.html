@@ -1,0 +1,764 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kata</title>
+<style>
+  #gauge { position: fixed; right: 22px; top: 50%; width: 132px; height: 340px; margin-top: -170px; pointer-events: none; z-index: 4; transition: opacity .8s; }
+</style>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+/* Kata
+
+   Premise. Suppose space had a fourth direction, at right angles to our three. Charles Hinton named
+   its two ways ANA and KATA, as we say up and down. An animal lies across it. It is rigid, like a
+   shell: it does nothing but turn. We see only the slice of it that lies in our space, so we see
+   glass beads that swell, shrink, part and join. It also takes seeds out of sealed glass eggs
+   without opening them: an arm goes round the glass through kata and comes back inside.
+
+   What is exact. The animal is 341 hyperspheres strung on curves in four dimensions. A hypersphere
+   of radius R whose centre is a distance d from our space shows in it as a sphere of radius
+   sqrt(R*R - d*d), or not at all. Nothing else decides what is drawn: no bead is resized, faded
+   or hidden by hand. The spine and the necklace never change shape. The turning is one rigid
+   motion, two steady rotations in two planes that share only a point, which is what every
+   rotation in four dimensions is. Every half turn (20 s) the animal's three ordinary directions
+   line up with ours again, and it has become its own mirror image.
+
+   What is staged. The animal is built broad in two of its own directions and slight in the two
+   that the turn swaps, so that most of it is always in our space; tumbling freely it was a
+   necklace and a blob. A fetching arm does change shape, and its path is choreographed (lift out
+   through kata, travel, come down inside the egg), not solved by the animal. Eggs keep outside
+   everything the animal could reach by turning, so nothing can swell into view inside glass.
+   Left alone, the camera comes round to see each fetch from the side. If our space has been slid
+   away and left for 25 seconds it drifts home, so that an unattended screen gets its eggs back.
+
+   Checked by lifting out the block marked <sim> and running it alone for three hours of animal
+   time (three seeds): the 1830 distances between core beads never changed by more than 1e-15 while
+   those beads' visible size ranged over most of their full radius; the smallest gap ever between a
+   visible bead and any glass was 0.077 (an egg's radius is 0.27 to 0.30), and the only
+   beads ever seen inside an egg belonged to the arm fetching from it; a seed's light reaches the
+   core in the arm's length through four dimensions divided by 1.5: 0.85 to 1.70 s.
+
+   Wheel (or up and down arrows): slide our space ana or kata. 0 comes home.
+   Add ?all to the address to see every bead at full size wherever it is: the animal's shadow. */
+'use strict';
+
+const S = Kit.stage({ gl: true, maxDpr: 1.5 });
+const gl = S.gl;
+
+/* <sim> : the animal, the eggs and the reaching. Nothing in here draws, so it can be run by itself to check the claims. */
+const TAU = Math.PI * 2;
+const sm = (t) => { t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); };
+
+const KATA = {
+  lift: 0.24,                  // how far through kata an arm goes to be clear of our space: more than the fattest bead that makes the journey (0.10)
+  light: 1.5,                  // how fast a seed's light runs along the body, in units a second
+  phases: [1.25, 0.95, 1.45, 0.75, 1.1, 0.9, 1.2],   // seconds to: lift out, travel, come down, hold, lift, travel back, settle
+  firstReach: 2.6,             // seconds after the start, so a newcomer sees the trick inside ten
+  between: [3.5, 7],           // seconds of rest between one fetch and the next
+  // the turning: two steady rotations, each in the plane of two axes (0 x, 1 y, 2 z, 3 w): axis, axis, starting angle, seconds a turn.
+  // The first is the turn through the fourth direction (y into w). The second is an ordinary slow wheeling in its own plane.
+  // Together they are one rigid motion of the kind every rotation in four dimensions is: two turns at once, in two planes
+  // that share only a point.
+  planes: [[1, 3, -0.5, 40], [0, 2, 0.4, 83]],
+  // who is heard: every nth bead of a chain, never two notes of one chain closer than `chainGap`, never any two closer than `gap`
+  every: { spine: 1, ring: 4, arm: 3 }, chainGap: 0.55, gap: 0.17,
+};
+
+function makeWorld(rand) {
+  const range = (a, b) => a + (b - a) * rand();
+  const norm4 = (v) => { const l = Math.hypot(v[0], v[1], v[2], v[3]); return [v[0] / l, v[1] / l, v[2] / l, v[3] / l]; };
+  const dot4 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+  const perp = (v, ...basis) => { let r = v.slice(); for (const e of basis) { const d = dot4(r, e); r = r.map((x, i) => x - d * e[i]); } return norm4(r); };
+  const any4 = () => [rand() - 0.5, rand() - 0.5, rand() - 0.5, rand() - 0.5];
+
+  /* ---------- the animal in its own frame: chains of beads in four dimensions ---------- */
+  const beads = [], chains = [];
+  function chain(kind, n, at, radius, more) {
+    const c = Object.assign({ kind, first: beads.length, n, id: chains.length, spoke: -9 }, more || {});
+    for (let k = 0; k < n; k++) {
+      const u = n > 1 ? k / (n - 1) : 0;
+      beads.push({ b: at(u, k), R: radius(u), chain: c.id, k, u });
+    }
+    chains.push(c);
+    return c;
+  }
+  // The animal is broad in two of its own directions (0 along the spine, 2 sideways) and slight in the other two
+  // (1 and 3). The slight pair is what the turn through the fourth direction swaps: whatever lies along 1 is its
+  // thickness in our space while 3 lies along w, and a quarter turn later it is the other way about. So the part of
+  // it that stands out of our space is exactly the part we cannot see, and what we cannot see keeps changing.
+  const spineAt = (s) => [0.6 * s, 0.19 * Math.sin(2.1 * s + 0.5), 0.08 * Math.sin(Math.PI * s), 0.17 * Math.sin(1.7 * s - 0.4)];
+  chain('spine', 17, (u) => spineAt(2 * u - 1), (u) => { const s = 2 * u - 1; return 0.15 + 0.13 * Math.pow(1 - s * s, 0.8); });
+  // a necklace round the middle, standing across the two slight directions
+  const mid = spineAt(0), rb = norm4([0, 0.64, 0, 0.77]);
+  chain('ring', 44, (u, k) => { const a = k / 44 * TAU; return mid.map((m, i) => m + 0.44 * ((i === 2 ? 1 : 0) * Math.cos(a) + rb[i] * Math.sin(a))); }, () => 0.062);
+  // three pairs of arms sweeping back from the spine, curling at the tip, winding through the two slight directions as they go
+  for (let a = 0; a < 6; a++) {
+    const side = a % 2 ? -1 : 1, s = [-0.55, 0.0, 0.5][a >> 1], root = spineAt(s);
+    const L = range(0.74, 0.88), a0 = rand() * TAU, wind = range(1.25, 1.8) * TAU, ph = rand() * TAU;
+    chain('arm', 40, (u) => {
+      const curl = 0.16 * L * u * u, ang = a0 + 1.2 * TAU * u, out = 0.02 + 0.13 * Math.pow(u, 1.5), ps = ph + wind * u, home = Math.pow(1 - u, 3);
+      return [root[0] - L * (0.10 * u + 0.30 * u * u) + curl * Math.cos(ang), root[1] * home + out * Math.sin(ps),
+        root[2] + side * (L * (1.0 * u - 0.25 * u * u) + curl * Math.sin(ang)), root[3] * home + out * Math.cos(ps)];
+    }, (u) => 0.125 - 0.085 * Math.pow(u, 0.85), { arm: a, rootBead: Math.round((s + 1) / 2 * 16), used: -99 });
+  }
+  // and a corkscrew tail
+  {
+    const root = spineAt(-1), ph = rand() * TAU;
+    chain('arm', 40, (u) => {
+      const out = 0.02 + 0.10 * u, ps = ph + 2.3 * TAU * u, home = Math.pow(1 - u, 3);
+      return [root[0] - 0.42 * u, root[1] * home + out * Math.sin(ps), root[2] + 0.1 * Math.sin(2.6 * u), root[3] * home + out * Math.cos(ps)];
+    }, (u) => 0.11 - 0.075 * Math.pow(u, 0.85), { arm: 6, rootBead: 0, used: -99 });
+  }
+  const N = beads.length;
+  const R = new Float64Array(N), X = new Float64Array(N), Y = new Float64Array(N), Z = new Float64Array(N), Wc = new Float64Array(N);
+  const chainOf = new Uint8Array(N), kOf = new Uint16Array(N), uOf = new Float32Array(N), room = new Float32Array(N);
+  let extent = 0;                               // no bead, however the animal turns, is ever further than this from its centre
+  beads.forEach((bd, i) => {
+    R[i] = bd.R; chainOf[i] = bd.chain; kOf[i] = bd.k; uOf[i] = bd.u; extent = Math.max(extent, Math.hypot(bd.b[0], bd.b[1], bd.b[2], bd.b[3]) + bd.R);
+    const nb = beads[i + 1] && beads[i + 1].chain === bd.chain ? beads[i + 1] : beads[i - 1];
+    room[i] = Math.min(1, Math.max(0.12, Math.hypot(nb.b[0] - bd.b[0], nb.b[1] - bd.b[1], nb.b[2] - bd.b[2], nb.b[3] - bd.b[3]) / bd.R));
+  });
+
+  /* ---------- turning and drifting ---------- */
+  const M = new Float64Array(16), centre = [0, 0, 0];
+  function turning(t) {
+    M.fill(0); M[0] = M[5] = M[10] = M[15] = 1;
+    for (const [i, j, a0, period] of KATA.planes) {
+      const a = a0 + t * TAU / period, c = Math.cos(a), s = Math.sin(a);
+      for (let r = 0; r < 4; r++) { const mi = M[r * 4 + i], mj = M[r * 4 + j]; M[r * 4 + i] = mi * c + mj * s; M[r * 4 + j] = mj * c - mi * s; }
+    }
+    centre[0] = 0.22 * Math.sin(t / 23); centre[1] = 0.16 * Math.sin(t / 17 + 1); centre[2] = 0.20 * Math.sin(t / 29 + 2);
+  }
+  // where a bead is when it is simply part of the turning body (the animal's centre never leaves our space)
+  const rest = [0, 0, 0, 0];
+  function atRest(i) {
+    const b = beads[i].b;
+    rest[0] = M[0] * b[0] + M[1] * b[1] + M[2] * b[2] + M[3] * b[3] + centre[0];
+    rest[1] = M[4] * b[0] + M[5] * b[1] + M[6] * b[2] + M[7] * b[3] + centre[1];
+    rest[2] = M[8] * b[0] + M[9] * b[1] + M[10] * b[2] + M[11] * b[3] + centre[2];
+    rest[3] = M[12] * b[0] + M[13] * b[1] + M[14] * b[2] + M[15] * b[3];
+    return rest;
+  }
+
+  /* ---------- sealed eggs: ordinary three-dimensional things, with no thickness along the fourth ---------- */
+  const eggs = [], NEGG = 6;
+  const unit3 = () => { for (;;) { const v = [rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1], l = Math.hypot(v[0], v[1], v[2]); if (l > 0.2 && l < 1) return [v[0] / l, v[1] / l, v[2] / l]; } };
+  for (let i = 0; i < NEGG; i++) {
+    const y = 1 - 2 * (i + 0.5) / NEGG, r = Math.sqrt(1 - y * y), a = i * 2.39996 + rand();
+    eggs.push({ id: i, r: range(0.27, 0.30), dir: [r * Math.cos(a), y * 0.4, r * Math.sin(a)], axis: unit3(), rate: range(0.02, 0.045) * (rand() < 0.5 ? -1 : 1),
+      bob: rand() * TAU, seed: 1, taken: -1e9, x: 0, y: 0, z: 0 });
+  }
+  const APART = 0.70;                           // eggs keep at least this much water between their shells: more than the stretch of arm that shows outside one
+  function driftEggs(t, dt) {
+    for (const e of eggs) {                     // each wanders round the animal on its own slow circle
+      const k = e.axis, d = e.dir, a = e.rate * dt, c = Math.cos(a), s = Math.sin(a), kd = k[0] * d[0] + k[1] * d[1] + k[2] * d[2];
+      const cx = k[1] * d[2] - k[2] * d[1], cy = k[2] * d[0] - k[0] * d[2], cz = k[0] * d[1] - k[1] * d[0];
+      d[0] = d[0] * c + cx * s + k[0] * kd * (1 - c); d[1] = d[1] * c + cy * s + k[1] * kd * (1 - c); d[2] = d[2] * c + cz * s + k[2] * kd * (1 - c);
+      if (Math.abs(d[1]) > 0.42) d[1] -= (d[1] - 0.42 * Math.sign(d[1])) * Math.min(1, dt * 0.8);       // back toward the belt
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      for (const e of eggs) {
+        const l = Math.hypot(e.dir[0], e.dir[1], e.dir[2]);
+        e.dir[0] /= l; e.dir[1] /= l; e.dir[2] /= l;
+        // always outside everything the animal could ever reach by turning, so nothing can swell into view inside the glass
+        e.dist = extent + e.r + 0.14 + 0.18 + 0.13 * Math.sin(e.bob + t * 0.21);
+        e.x = centre[0] + e.dir[0] * e.dist; e.y = centre[1] + e.dir[1] * e.dist; e.z = centre[2] + e.dir[2] * e.dist;
+      }
+      for (let i = 0; i < NEGG; i++) {
+        for (let j = i + 1; j < NEGG; j++) {
+          const a = eggs[i], b = eggs[j], dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, d = Math.hypot(dx, dy, dz), need = a.r + b.r + APART + 0.05;
+          if (d < need) {
+            const push = (need - d) / d * 0.5;
+            a.dir[0] -= dx * push / a.dist; a.dir[1] -= dy * push / a.dist; a.dir[2] -= dz * push / a.dist;
+            b.dir[0] += dx * push / b.dist; b.dir[1] += dy * push / b.dist; b.dir[2] += dz * push / b.dist;
+          }
+        }
+      }
+    }
+    for (const e of eggs) if (e.seed < 1) e.seed = sm((t - e.taken - 6) / 22);       // a taken seed grows back, slowly
+  }
+
+  /* ---------- fetching a seed: out through kata, over the glass, down inside ---------- */
+  // How far through kata an arm should be, for a bead this far from an egg's centre. Our space is w = 0.
+  // Out past the glass it is clear of our space; a short stretch just before the glass lies in our space and shows
+  // (the arm seen pointing at the egg); over the glass itself it is clear again; inside it comes down to the seed.
+  function kataAt(D, re) {
+    const out = D - re, H = -KATA.lift;
+    if (out >= 0.60) return H;
+    if (out >= 0.46) { const k = (out - 0.46) / 0.14; return H * k * k; }
+    if (out >= 0.36) return 0;
+    if (out >= 0.20) { const k = (0.36 - out) / 0.16; return H * k * k; }
+    if (out >= -0.08) return H;
+    const k = Math.max(0, (D - 0.12) / (re - 0.20));
+    return H * k * k;
+  }
+  let reach = null, nextReach = KATA.firstReach;
+  const pulses = [];                            // a seed's light on its way to the core: { chain, t0, delay }
+  const hooks = { taken() {} };
+  const side = [0, 0, 0];
+  function startReach(t) {
+    let best = 1e9, arm = null, egg = null;
+    for (const e of eggs) {
+      if (e.seed < 0.98) continue;
+      for (const c of chains) {
+        if (c.kind !== 'arm') continue;
+        atRest(c.first);
+        const d = Math.hypot(rest[0] - e.x, rest[1] - e.y, rest[2] - e.z) * (1 + 0.3 * rand()) + (t - c.used < 30 ? 0.8 : 0) - 0.006 * Math.min(120, t - c.used);
+        if (d < best) { best = d; arm = c; egg = e; }
+      }
+    }
+    if (!arm) return false;
+    reach = { arm, egg, phase: 0, a: 0, taken: false, bow: unit3() };
+    arm.used = t;
+    return true;
+  }
+  function advanceReach(t, dt) {
+    if (!reach) { if (t >= nextReach && !startReach(t)) nextReach = t + 1; return; }
+    reach.a += dt / KATA.phases[reach.phase];
+    if (reach.a < 1) return;
+    reach.a = 0; reach.phase++;
+    if (reach.phase === 3 && reach.egg.seed > 0.9) {                 // the tip is at the seed: take it
+      const c = reach.arm, e = reach.egg;
+      let len = 0;
+      for (let i = c.first + 1; i < c.first + c.n; i++) len += Math.hypot(X[i] - X[i - 1], Y[i] - Y[i - 1], Z[i] - Z[i - 1], Wc[i] - Wc[i - 1]);
+      e.seed = 0; e.taken = t; reach.taken = true;
+      const p = { chain: c.id, t0: t, delay: len / KATA.light, length: len, root: c.rootBead };
+      pulses.push(p);
+      if (pulses.length > 4) pulses.shift();
+      hooks.taken(e, c, p);
+    }
+    if (reach.phase > 6) { reach = null; nextReach = t + range(KATA.between[0], KATA.between[1]); }
+  }
+  // put the reaching arm's beads where the choreography has them
+  function poseReach() {
+    const c = reach.arm, e = reach.egg, ph = reach.phase, a = sm(reach.a);
+    const up = ph === 0 ? a : ph === 6 ? 1 - a : 1;                  // lifted clear of our space
+    const go = ph < 1 ? 0 : ph === 1 ? a : ph === 5 ? 1 - a : ph > 5 ? 0 : 1;      // moved onto the path to the egg
+    const down = ph < 2 ? 0 : ph === 2 ? a : ph === 3 ? 1 : ph === 4 ? 1 - a : 0;  // brought back into our space where it is safe to be
+    atRest(c.first);
+    const ax = rest[0], ay = rest[1], az = rest[2];
+    let tx = ax - e.x, ty = ay - e.y, tz = az - e.z;
+    const tl = Math.hypot(tx, ty, tz);
+    tx = e.x + tx / tl * 0.03; ty = e.y + ty / tl * 0.03; tz = e.z + tz / tl * 0.03;       // the tip stops just short of the seed
+    const px = tx - ax, py = ty - ay, pz = tz - az, pl = Math.hypot(px, py, pz);
+    // a gentle bow to one side, so the arm is not a ruler
+    const b = reach.bow, bd = (b[0] * px + b[1] * py + b[2] * pz) / (pl * pl);
+    side[0] = b[0] - px * bd; side[1] = b[1] - py * bd; side[2] = b[2] - pz * bd;
+    const sl = Math.hypot(side[0], side[1], side[2]) || 1, bow = 0.10 * pl / sl;
+    for (let i = c.first; i < c.first + c.n; i++) {
+      const u = uOf[i], s = 1 - Math.pow(1 - u, 1.6), hold = sm((u - 0.04) / 0.18);   // beads crowd toward the tip; the root stays with the body
+      atRest(i);
+      const arc = Math.sin(Math.PI * s) * bow;
+      const qx = ax + px * s + side[0] * arc, qy = ay + py * s + side[1] * arc, qz = az + pz * s + side[2] * arc;
+      const k = hold * go;
+      X[i] = rest[0] + (qx - rest[0]) * k; Y[i] = rest[1] + (qy - rest[1]) * k; Z[i] = rest[2] + (qz - rest[2]) * k;
+      const want = kataAt(Math.hypot(qx - e.x, qy - e.y, qz - e.z), e.r), lifted = -KATA.lift + (want + KATA.lift) * down;
+      Wc[i] = rest[3] + (lifted - rest[3]) * hold * up;
+    }
+  }
+
+  /* ---------- one step of time ---------- */
+  const world = { t: 0 };
+  function place() {
+    turning(world.t);
+    for (let i = 0; i < N; i++) { atRest(i); X[i] = rest[0]; Y[i] = rest[1]; Z[i] = rest[2]; Wc[i] = rest[3]; }
+    if (reach) poseReach();
+  }
+  world.step = function (dt) {
+    world.t += dt;
+    turning(world.t);
+    driftEggs(world.t, dt);
+    advanceReach(world.t, dt);
+    place();
+  };
+  // how big a bead looks in the space w = w0 (0 when it does not reach that space at all)
+  world.seen = (i, w0) => { const d = Wc[i] - w0, q = R[i] * R[i] - d * d; return q > 0 ? Math.sqrt(q) : 0; };
+  // the seed's light: how brightly bead i is lit by it just now
+  world.lit = function (i) {
+    let g = 0;
+    const c = chains[chainOf[i]], t = world.t;
+    for (const p of pulses) {
+      const x = t - p.t0;
+      if (x < 0 || x > p.delay + 4) continue;
+      if (p.chain === c.id) { const at = (c.n - 1) * (1 - x / p.delay), d = (kOf[i] - at) / 3.2; if (x <= p.delay * 1.08) g += Math.exp(-d * d); }
+      else if (c.kind !== 'arm') {
+        const late = x - p.delay - (c.kind === 'spine' ? Math.abs(kOf[i] - p.root) * 0.07 : 0.4);
+        if (late > 0) g += (1 - Math.exp(-late / 0.07)) * Math.exp(-late / 0.9) * (c.kind === 'spine' ? 1 : 0.6);
+      }
+    }
+    return g;
+  };
+  // who has just come into the listener's space, after the rules that keep it from becoming a wash
+  const heard = new Uint8Array(N);
+  let lastNote = -9, primed = false;
+  world.listen = function (w0, out) {
+    out.length = 0;
+    for (let i = 0; i < N; i++) {
+      const d = Wc[i] - w0, inside = d * d < R[i] * R[i] ? 1 : 0;
+      if (inside && !heard[i] && primed) {
+        const c = chains[chainOf[i]];
+        if (kOf[i] % KATA.every[c.kind] === 0 && world.t - c.spoke >= KATA.chainGap && world.t - lastNote >= KATA.gap) {
+          c.spoke = lastNote = world.t;
+          out.push(i);
+        }
+      }
+      heard[i] = inside;
+    }
+    primed = true;
+    return out;
+  };
+  // how much of the animal lies at each distance along the fourth direction (for the gauge)
+  world.profile = function (bins, lo, hi) {
+    bins.fill(0);
+    const n = bins.length, step = (hi - lo) / n;
+    for (let i = 0; i < N; i++) {
+      const a = Math.max(0, Math.floor((Wc[i] - R[i] - lo) / step)), b = Math.min(n - 1, Math.floor((Wc[i] + R[i] - lo) / step));
+      for (let k = a; k <= b; k++) { const d = lo + (k + 0.5) * step - Wc[i], q = R[i] * R[i] - d * d; if (q > 0) bins[k] += q; }
+    }
+  };
+  Object.assign(world, { N, R, X, Y, Z, Wc, chainOf, kOf, uOf, room, chains, eggs, pulses, hooks, extent, centre, apart: APART });
+  Object.defineProperty(world, 'reach', { get: () => reach });
+  world.turn = M;
+  place();
+  driftEggs(0, 0);
+  return world;
+}
+/* </sim> */
+
+const world = makeWorld(Kit.rand);
+const N = world.N, ALL = Kit.query.has('all');
+for (let left = Math.min(900, Kit.num('t', 0)); left > 0; left -= 1 / 30) world.step(1 / 30);     // ?t=SECONDS starts that far into the animal's day
+
+/* ---------- shaders ---------- */
+const HEAD = '#version 300 es\nprecision highp float;\n';
+const QUAD_VS = HEAD + `
+layout(location=0) in vec2 a_corner;
+layout(location=1) in vec4 i_c;          // centre as the camera sees it, and radius
+layout(location=2) in vec4 i_tint;
+uniform vec2 u_f, u_pz;
+uniform float u_ext;
+out vec2 v_q; out vec4 v_c; out vec4 v_tint;
+void main() {
+  v_q = a_corner * u_ext; v_c = i_c; v_tint = i_tint;
+  vec3 p = i_c.xyz + vec3(a_corner * u_ext * i_c.w, 0.0);
+  gl_Position = vec4(p.xy * u_f, u_pz.x * p.z + u_pz.y, -p.z);
+}`;
+const COMMON_FS = HEAD + `
+in vec2 v_q; in vec4 v_c; in vec4 v_tint; out vec4 frag;
+uniform vec2 u_pz, u_fog;
+uniform vec3 u_dark;
+float depthOf(float zv) { return 0.5 + 0.5 * (u_pz.x * zv + u_pz.y) / (-zv); }
+float mist(float zv) { return smoothstep(u_fog.x, u_fog.y, -zv); }`;
+// a glass bead with a light inside: dark through the middle, pale at the edge, one small highlight
+const BEAD_FS = COMMON_FS + `
+void main() {
+  float r2 = dot(v_q, v_q);
+  if (r2 > 1.0) discard;
+  float r = sqrt(r2), z = sqrt(1.0 - r2), zv = v_c.z + v_c.w * z;
+  gl_FragDepth = depthOf(zv);
+  vec3 n = vec3(v_q, z);
+  float rim = pow(1.0 - z, 2.2);
+  vec3 col = mix(vec3(0.030, 0.045, 0.14), v_tint.rgb * 0.5, 0.25 + 0.75 * rim) * (0.72 + 0.28 * n.y);
+  col += v_tint.rgb * pow(z, 5.0) * 0.42;                                   // the light inside, seen through the front
+  col += vec3(1.0, 0.72, 0.36) * v_tint.a * (0.35 + 0.9 * z * z);           // a seed's light passing through
+  col += vec3(0.50, 0.62, 1.0) * rim * 0.6;                                 // the glass edge
+  col += (0.5 + 0.5 * cos(6.2832 * (rim * 1.3 + n.x * 0.25 + vec3(0.0, 0.33, 0.67)))) * rim * 0.10;   // and a faint play of colour in it
+  col += vec3(0.92, 0.96, 1.0) * pow(max(dot(n, normalize(vec3(-0.42, 0.62, 0.66))), 0.0), 80.0) * 0.9;
+  col = mix(col, u_dark, mist(zv) * 0.82);
+  float edge = 1.0 - smoothstep(1.0 - 1.5 * fwidth(r), 1.0, r);
+  frag = vec4(col * edge, edge);
+}`;
+// thin sealed glass: almost nothing face on, bright where it turns away, one window of light
+const EGG_FS = COMMON_FS + `
+void main() {
+  float r2 = dot(v_q, v_q);
+  if (r2 > 1.0) discard;
+  float r = sqrt(r2), z = sqrt(1.0 - r2), zv = v_c.z + v_c.w * z;
+  gl_FragDepth = depthOf(zv);
+  vec3 n = vec3(v_q, z);
+  float fres = pow(1.0 - z, 3.0);
+  float a = 0.04 + 0.80 * fres + 0.16 * pow(1.0 - z, 9.0);
+  vec3 col = mix(vec3(0.42, 0.56, 1.0), vec3(0.86, 0.93, 1.0), fres) * a;
+  col += vec3(1.0) * (pow(max(dot(n, normalize(vec3(-0.42, 0.62, 0.66))), 0.0), 140.0) * 0.95
+       + pow(max(dot(n, normalize(vec3(0.5, -0.55, 0.67))), 0.0), 26.0) * 0.07);
+  col += vec3(1.0, 0.72, 0.36) * v_tint.a * 0.10 * (0.3 + fres);            // the seed lights its own glass a little
+  float edge = 1.0 - smoothstep(1.0 - 1.5 * fwidth(r), 1.0, r);
+  float k = edge * v_tint.r * (1.0 - 0.8 * mist(zv));
+  frag = vec4(col * k, min(1.0, a + 0.3 * fres) * k * 0.9);
+}`;
+// light that needs no surface: the glow round a bead, or a seed
+const GLOW_FS = COMMON_FS + `
+uniform float u_star;
+void main() {
+  float r = length(v_q);
+  float g;
+  if (u_star > 0.5) {                      // a seed: a hard little star with a soft breath round it
+    vec2 q = abs(v_q);
+    g = exp(-r * r * 26.0) * 1.6 + exp(-r * 3.4) * 0.26 + (exp(-q.x * 30.0) * exp(-q.y * 3.0) + exp(-q.y * 30.0) * exp(-q.x * 3.0)) * 0.5;
+    g *= 1.0 - smoothstep(0.75, 1.0, r);
+  } else {
+    g = exp(-r * r * 11.0) * 0.42 + exp(-r * 2.8) * 0.055;
+    g *= 1.0 - smoothstep(0.8, 1.0, r / 2.4);
+  }
+  frag = vec4(v_tint.rgb * g * v_tint.a * (1.0 - 0.75 * mist(v_c.z)), 0.0);
+}`;
+const BACK_VS = HEAD + `
+out vec2 v_uv;
+void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); v_uv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+const BACK_FS = HEAD + `
+in vec2 v_uv; out vec4 frag;
+uniform vec2 u_res; uniform float u_time;
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+void main() {
+  vec2 q = (v_uv - 0.5) * vec2(u_res.x / u_res.y, 1.0);
+  float d = length(q - vec2(0.0, 0.04));
+  vec3 c = mix(vec3(0.050, 0.058, 0.150), vec3(0.012, 0.014, 0.040), smoothstep(0.0, 0.95, d));
+  c += vec3(0.016, 0.010, 0.036) * (1.0 - smoothstep(0.0, 0.55, length(q - vec2(-0.25, 0.2))));
+  c += (hash(gl_FragCoord.xy + fract(u_time) * 71.0) - 0.5) * 0.012;
+  frag = vec4(c, 1.0);
+}`;
+const DUST_VS = HEAD + `
+layout(location=0) in vec4 a_p;          // where the camera sees it, and how bright
+uniform vec2 u_f, u_pz; uniform float u_px;
+out float v_a;
+void main() {
+  gl_Position = vec4(a_p.xy * u_f, u_pz.x * a_p.z + u_pz.y, -a_p.z);
+  gl_PointSize = clamp(u_px * 0.0155 / -a_p.z, 1.0, 3.0);
+  v_a = a_p.w;
+}`;
+const DUST_FS = HEAD + `
+in float v_a; out vec4 frag;
+void main() { float d = length(gl_PointCoord - 0.5) * 2.0; frag = vec4(vec3(0.55, 0.66, 1.0) * v_a * (1.0 - smoothstep(0.2, 1.0, d)), 0.0); }`;
+
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const nm = gl.getActiveUniform(p, i).name; u[nm] = gl.getUniformLocation(p, nm); }
+  return { p, u };
+}
+const P = { bead: program(QUAD_VS, BEAD_FS), egg: program(QUAD_VS, EGG_FS), glow: program(QUAD_VS, GLOW_FS), back: program(BACK_VS, BACK_FS), dust: program(DUST_VS, DUST_FS) };
+
+/* ---------- buffers: one square, drawn once for every sphere ---------- */
+const corners = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+function batch(max) {
+  const data = new Float32Array(max * 8), buf = gl.createBuffer(), vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+  for (let k = 0; k < 2; k++) { gl.enableVertexAttribArray(1 + k); gl.vertexAttribPointer(1 + k, 4, gl.FLOAT, false, 32, k * 16); gl.vertexAttribDivisor(1 + k, 1); }
+  gl.bindVertexArray(null);
+  return { data, buf, vao, n: 0,
+    put(x, y, z, r, a, b, c, d) { const o = this.n++ * 8, f = data; f[o] = x; f[o + 1] = y; f[o + 2] = z; f[o + 3] = r; f[o + 4] = a; f[o + 5] = b; f[o + 6] = c; f[o + 7] = d; },
+    draw() { if (!this.n) return; gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, this.n * 8); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.n); } };
+}
+const glass = batch(N), shells = batch(world.eggs.length), halos = batch(N), stars = batch(world.eggs.length);
+
+// dust hanging in our space, for depth; like the eggs, it is not there in any other
+const NDUST = Kit.embed ? 500 : 1100, dust = new Float32Array(NDUST * 4), dustSeen = new Float32Array(NDUST * 4);
+for (let i = 0; i < NDUST; i++) { dust[i * 4] = Kit.range(-4.2, 4.2); dust[i * 4 + 1] = Kit.range(-3, 3); dust[i * 4 + 2] = Kit.range(-4.2, 4.2); dust[i * 4 + 3] = Kit.range(0.25, 1); }
+const dustBuf = gl.createBuffer(), dustVao = gl.createVertexArray();
+gl.bindVertexArray(dustVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, dustBuf);
+gl.bufferData(gl.ARRAY_BUFFER, dustSeen, gl.DYNAMIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+gl.bindVertexArray(null);
+
+/* ---------- the camera, and where our space is along the fourth direction ---------- */
+const FOV = 0.66;                               // radians, top to bottom
+const cam = { az: 0.6, el: 0.74, dist: 6.5, zoom: 1, at: [0, 0, 0] };
+let w0 = 0, w0Want = Kit.num('w', 0), lastSlide = -99, lastTouch = -99, clock = 0;
+const WMAX = 0.6;                               // as far as the wheel goes: the animal, and the path its arms take, lie well inside this
+if (Kit.query.has('w')) { w0 = w0Want; lastSlide = 1e9; }             // ?w=-0.22 holds our space there (for looking at the far side of a reach)
+if (Kit.query.has('az')) cam.az = Kit.num('az', 0.6);
+if (Kit.query.has('el')) cam.el = Kit.num('el', 0.74);
+const HOLD = Kit.query.has('az') || Kit.query.has('still');
+let drag = null, spin = 0.045, userEl = false;
+S.canvas.style.touchAction = 'none';
+S.canvas.style.cursor = 'grab';
+S.canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; S.canvas.setPointerCapture(e.pointerId); S.canvas.style.cursor = 'grabbing'; });
+S.canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  cam.az += (e.clientX - drag.x) * 0.006; cam.el = Kit.clamp(cam.el + (e.clientY - drag.y) * 0.005, -1.2, 1.2);
+  drag.x = e.clientX; drag.y = e.clientY; lastTouch = clock; userEl = true;
+});
+const letGo = () => { drag = null; S.canvas.style.cursor = 'grab'; };
+S.canvas.addEventListener('pointerup', letGo);
+S.canvas.addEventListener('pointercancel', letGo);
+function slide(by) { w0Want = Kit.clamp(w0Want + by, -WMAX, WMAX); lastSlide = clock; }
+if (!Kit.embed) addEventListener('wheel', (e) => { if (e.ctrlKey) return; e.preventDefault(); slide(Kit.clamp(e.deltaY, -240, 240) * -0.0011); }, { passive: false });
+Kit.key('arrowup', (e) => { slide(0.04); e.preventDefault(); });
+Kit.key('arrowdown', (e) => { slide(-0.04); e.preventDefault(); });
+Kit.key('0', () => { w0Want = 0; lastSlide = clock; });
+Kit.key('home', () => { w0Want = 0; lastSlide = clock; });
+
+/* ---------- the gauge: where our space is, and how much of the animal lies at each place along the fourth direction ---------- */
+const gauge = Kit.embed ? null : document.createElement('canvas');
+const BINS = 64, bins = new Float32Array(BINS);
+let binTop = 0.2;
+if (gauge) { gauge.id = 'gauge'; document.body.appendChild(gauge); }
+addEventListener('keydown', (e) => { if (gauge && e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && !e.altKey) gauge.style.opacity = gauge.style.opacity === '0' ? '1' : '0'; });
+function drawGauge() {
+  const dpr = Math.min(devicePixelRatio || 1, 2), w = 132, h = 340;
+  if (gauge.width !== Math.round(w * dpr)) { gauge.width = Math.round(w * dpr); gauge.height = Math.round(h * dpr); }
+  const c = gauge.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+  world.profile(bins, -WMAX, WMAX);
+  let top = 0;
+  for (let k = 0; k < BINS; k++) top = Math.max(top, bins[k]);
+  binTop = Math.max(binTop * 0.995, top);
+  const x0 = 78, y0 = 30, y1 = h - 30, yOf = (w) => y0 + (y1 - y0) * (0.5 - w / (2 * WMAX));
+  // the animal, as a soft shape along the line: wide where much of it lies
+  c.beginPath();
+  for (let k = 0; k < BINS; k++) { const y = yOf(-WMAX + (k + 0.5) * 2 * WMAX / BINS), x = Math.sqrt(bins[k] / binTop) * 34; if (k) c.lineTo(x0 - x, y); else c.moveTo(x0 - x, y); }
+  c.lineTo(x0, y0); c.lineTo(x0, y1); c.closePath();
+  c.fillStyle = 'rgba(150, 175, 255, 0.20)'; c.fill();
+  c.strokeStyle = 'rgba(190, 205, 255, 0.34)'; c.lineWidth = 1;
+  c.beginPath(); c.moveTo(x0 + 0.5, y0); c.lineTo(x0 + 0.5, y1); c.stroke();
+  // our space
+  const y = yOf(w0), away = Math.abs(w0) > 0.012;
+  c.strokeStyle = away ? 'rgba(255, 214, 150, 0.95)' : 'rgba(235, 240, 255, 0.9)'; c.lineWidth = 1.5;
+  c.beginPath(); c.moveTo(x0 - 40, y + 0.5); c.lineTo(x0 + 9, y + 0.5); c.stroke();
+  if (away) { c.strokeStyle = 'rgba(235, 240, 255, 0.28)'; c.lineWidth = 1; c.beginPath(); c.moveTo(x0 - 6, yOf(0) + 0.5); c.lineTo(x0 + 6, yOf(0) + 0.5); c.stroke(); }
+  c.font = 'italic 13px "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif';
+  c.fillStyle = 'rgba(232, 236, 250, 0.72)'; c.textAlign = 'center';
+  c.fillText('ana', x0, y0 - 12); c.fillText('kata', x0, y1 + 20);
+  c.textAlign = 'left'; c.fillStyle = away ? 'rgba(255, 220, 165, 0.95)' : 'rgba(232, 236, 250, 0.8)';
+  c.fillText(away ? 'here' : 'us', x0 + 14, y + 4);
+  if (away) { c.fillStyle = 'rgba(232, 236, 250, 0.5)'; c.fillText('home', x0 + 14, yOf(0) + 4); }
+}
+
+/* ---------- sound: every bead that comes into our space says so ---------- */
+const SCALE = [0, 3, 5, 7, 10];                 // A minor pentatonic
+const hz = (deg) => 220 * Math.pow(2, (12 * Math.floor(deg / 5) + SCALE[deg % 5]) / 12);
+const ARM_START = [0, 2, 4, 1, 3, 5, 2];           // each arm begins its scale on a different note
+function pitchOf(i) {
+  const c = world.chains[world.chainOf[i]], k = world.kOf[i];
+  if (c.kind === 'spine') return hz(Math.floor(k / 2)) / 2;           // the core speaks low
+  if (c.kind === 'ring') return hz(Math.floor(k / 5));
+  return hz(ARM_START[c.arm] + Math.floor(k / 4));                    // an arm climbs toward its tip
+}
+function instrument(ac, out) {
+  const room = Kit.reverb(ac, 3.4), wet = ac.createGain(), dry = ac.createGain();
+  wet.gain.value = 0.5; dry.gain.value = 0.75;
+  room.connect(wet); wet.connect(out); dry.connect(out);
+  let ends = [];                                // when each voice now sounding will have died away
+  function tone(at, f, vol, pan, len) {
+    const now = ac.currentTime;
+    ends = ends.filter((e) => e > now && e > at - 6);
+    let busy = 0;
+    for (const e of ends) if (e > at) busy++;
+    if (busy >= 26) return;                     // never more than 26 voices at once
+    ends.push(at + len);
+    const o = ac.createOscillator(), g = ac.createGain(), p = ac.createStereoPanner();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(vol, at + 0.014); g.gain.exponentialRampToValueAtTime(vol * 0.001, at + len);
+    p.pan.value = Kit.clamp(pan, -1, 1);
+    o.connect(g); g.connect(p); p.connect(dry); p.connect(room);
+    o.start(at); o.stop(at + len + 0.05);
+  }
+  return {
+    tone,
+    // a bead of radius R arriving: bigger is louder and rings longer
+    bead(at, i, pan) { const r = world.R[i]; tone(at, pitchOf(i), 0.07 + 0.5 * r, pan, 0.7 + 5 * r); },
+    // a seed taken: one clear bell; then its light climbing the arm, a rising run that ends when it reaches the core
+    seed(at, delay, pan) {
+      tone(at, 880, 0.20, pan, 3.2); tone(at, 880 * 2.76, 0.05, pan, 1.3); tone(at, 880 * 5.4, 0.018, pan, 0.6);
+      const steps = 7;
+      for (let m = 1; m <= steps; m++) tone(at + delay * m / (steps + 1), hz(4 + m), 0.07, pan * (1 - m / steps), 0.55);
+      tone(at + delay, 110, 0.16, 0, 2.6); tone(at + delay, 164.81, 0.09, 0, 2.2);
+    },
+  };
+}
+let chime = null, audio = null;
+Kit.sound((ac, out) => { chime = instrument(ac, out); audio = ac; });
+const entered = [];
+let takenNow = null;
+world.hooks.taken = (egg, arm, pulse) => { takenNow = { egg, pulse }; };
+
+// Loudness without ears: play forty seconds of the animal (its real notes and seeds) into an offline recording,
+// through the same limiter the kit puts on the output, and report the levels second by second.
+window.kataSoundCheck = async function (seconds) {
+  seconds = seconds || 40;
+  const rate = 44100, off = new OfflineAudioContext(2, rate * (seconds + 4), rate), out = off.createGain(), lim = off.createDynamicsCompressor();
+  lim.threshold.value = -12; lim.knee.value = 12; lim.ratio.value = 8; lim.attack.value = 0.003; lim.release.value = 0.25;
+  out.connect(lim); lim.connect(off.destination);
+  let s = 12345;
+  const rnd = () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const w = makeWorld(rnd), inst = instrument(off, out), who = [], log = { notes: 0, seeds: [] };
+  w.hooks.taken = (egg, arm, pulse) => { inst.seed(w.t + 0.05, pulse.delay, 0); log.seeds.push({ at: +w.t.toFixed(2), length4d: +pulse.length.toFixed(2), delay: +pulse.delay.toFixed(2) }); };
+  // the real instrument reads the live animal for pitch and size; this test animal is built the same way from another seed, so the numbers are of the same kind
+  for (let n = 0; n < seconds * 60; n++) {
+    w.step(1 / 60);
+    for (const i of w.listen(0, who)) { const r = w.R[i]; inst.tone(w.t + 0.05, pitchOf(i), 0.07 + 0.5 * r, Math.sin(i), 0.7 + 5 * r); log.notes++; }
+  }
+  const buf = await off.startRendering(), per = [];
+  let peak = 0, sum = 0;
+  for (let sec = 0; sec < seconds; sec++) {
+    let pk = 0, sq = 0;
+    for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = sec * rate; i < (sec + 1) * rate; i++) { const v = Math.abs(d[i]); if (v > pk) pk = v; sq += d[i] * d[i]; } }
+    per.push(+pk.toFixed(3)); peak = Math.max(peak, pk); sum += sq;
+  }
+  return { seconds, notes: log.notes, notesPerSecond: +(log.notes / seconds).toFixed(2), seeds: log.seeds, peak: +peak.toFixed(3), rms: +Math.sqrt(sum / (2 * rate * seconds)).toFixed(4), peakBySecond: per };
+};
+
+/* ---------- step and draw ---------- */
+const TINT = { spine: [0.72, 0.80, 1.0], ring: [0.78, 0.66, 1.0] };
+const ARM_TINT = [[0.50, 0.66, 1.0], [0.62, 0.58, 1.0], [0.46, 0.78, 1.0], [0.70, 0.62, 1.0], [0.52, 0.72, 0.98], [0.58, 0.64, 1.0], [0.66, 0.70, 1.0]];
+const tintOf = (i) => { const c = world.chains[world.chainOf[i]]; return c.kind === 'arm' ? ARM_TINT[c.arm] : TINT[c.kind]; };
+const order = new Uint16Array(N), vx = new Float32Array(N), vy = new Float32Array(N), vz = new Float32Array(N), rho = new Float32Array(N);
+let ca = 1, sa = 0, ce = 1, se = 0, fx = 1, fy = 1, pzA = 0, pzB = 0;
+const seeX = (x, y, z) => ca * x - sa * z;
+function toCamera(x, y, z, out, o) {
+  x -= cam.at[0]; y -= cam.at[1]; z -= cam.at[2];
+  const x1 = ca * x - sa * z, z1 = sa * x + ca * z;
+  out[o] = x1; out[o + 1] = ce * y - se * z1; out[o + 2] = se * y + ce * z1 - cam.dist;
+}
+const tmp = new Float32Array(3);
+
+function step(dt) {
+  clock += dt;
+  world.step(dt);
+  // sliding along the fourth direction; left alone for a long while, our space drifts home so the eggs come back
+  if (lastSlide < 1e8 && clock - lastSlide > 25 && w0Want !== 0) w0Want = 0;
+  w0 += (w0Want - w0) * Math.min(1, dt * 7);
+  if (Math.abs(w0 - w0Want) < 1e-4) w0 = w0Want;
+  if (!drag && !HOLD && clock - lastTouch > 4) {
+    const ease = Kit.smooth(4, 8, clock - lastTouch), r = world.reach;
+    let turn = 0.045;
+    if (r && r.phase < 5) {
+      // side on to the line from the animal to the egg, whichever of the two such views is nearer
+      const ax = r.egg.x - world.centre[0], az = r.egg.z - world.centre[2];
+      let want = Math.atan2(-az, ax) - cam.az;
+      want -= Math.PI * Math.round(want / Math.PI);
+      turn = Kit.clamp(want * 1.4, -0.42, 0.42);
+    }
+    spin += (turn - spin) * Math.min(1, dt * 2.2);
+    cam.az += dt * spin * ease;
+    cam.el += (0.74 - cam.el) * Math.min(1, dt * 0.15) * ease * (userEl ? 0 : 1);
+  }
+  // sound
+  world.listen(ALL ? 1e9 : w0, entered);
+  if (chime && Kit.sounding) {
+    const now = audio.currentTime + 0.03;
+    for (const i of entered) chime.bead(now, i, seeX(world.X[i], 0, world.Z[i]) / 2.6);
+    if (takenNow && Math.abs(w0) < 0.03) chime.seed(now, takenNow.pulse.delay, seeX(takenNow.egg.x, 0, takenNow.egg.z) / 2.6);
+  }
+  takenNow = null;
+}
+
+function uniforms(p, ext) {
+  gl.useProgram(p.p);
+  gl.uniform2f(p.u.u_f, fx, fy); gl.uniform2f(p.u.u_pz, pzA, pzB);
+  if (p.u.u_ext) gl.uniform1f(p.u.u_ext, ext);
+  if (p.u.u_fog) gl.uniform2f(p.u.u_fog, cam.dist - 1.2, cam.dist + 5.2);
+  if (p.u.u_dark) gl.uniform3f(p.u.u_dark, 0.022, 0.026, 0.07);
+}
+let gaugeAge = 9;
+function draw(t) {
+  const w = S.w, h = S.h, aspect = w / h;
+  // far enough back that the whole ring of eggs fits, on a tall screen as on a wide one
+  const need = world.extent + 1.0, f = 1 / Math.tan(FOV / 2);
+  cam.dist = Math.max(need * f / Math.min(1.2, aspect * 0.92) * 1.04, 4.6) * (Kit.embed ? 0.92 : 1) * cam.zoom;
+  const near = Math.max(0.3, cam.dist - 5.5), far = cam.dist + 6.5;
+  fx = f / aspect; fy = f; pzA = (far + near) / (near - far); pzB = 2 * far * near / (near - far);
+  ca = Math.cos(cam.az); sa = Math.sin(cam.az); ce = Math.cos(cam.el); se = Math.sin(cam.el);
+  const here = ALL ? 1 : 1 - Kit.smooth(0.004, 0.03, Math.abs(w0));       // how much of our own world is in the space being looked at
+
+  // which beads reach the space we are looking at, how big each looks there, and far-to-near order
+  let count = 0;
+  for (let i = 0; i < N; i++) {
+    const r = ALL ? world.R[i] : world.seen(i, w0);
+    rho[i] = r;
+    if (r <= 0.0015) continue;
+    toCamera(world.X[i], world.Y[i], world.Z[i], tmp, 0);
+    vx[i] = tmp[0]; vy[i] = tmp[1]; vz[i] = tmp[2];
+    order[count++] = i;
+  }
+  const seenNow = order.subarray(0, count);
+  seenNow.sort((a, b) => vz[a] - vz[b]);
+  glass.n = halos.n = shells.n = stars.n = 0;
+  for (let k = 0; k < count; k++) {
+    const i = seenNow[k], c = tintOf(i), lit = Math.min(1.6, world.lit(i));
+    glass.put(vx[i], vy[i], vz[i], rho[i], c[0], c[1], c[2], lit);
+    const g = (0.5 + 0.5 * Math.min(1, rho[i] / 0.07)) * world.room[i];
+    halos.put(vx[i], vy[i], vz[i], rho[i], c[0] + lit * 0.9, c[1] + lit * 0.35, c[2] * (1 - 0.3 * Math.min(1, lit)), g * (0.55 + 0.9 * lit));
+  }
+  if (here > 0.003) {
+    for (const e of world.eggs) {
+      toCamera(e.x, e.y, e.z, tmp, 0);
+      const tw = 0.85 + 0.15 * Math.sin(t * 2.1 + e.id * 1.7);
+      shells.put(tmp[0], tmp[1], tmp[2], e.r, here, 0, 0, e.seed * tw);
+      if (e.seed > 0.01) stars.put(tmp[0], tmp[1], tmp[2], 0.15 * (0.25 + 0.75 * e.seed), 1.0, 0.74, 0.38, here * e.seed * tw * 0.95);
+      else if (t - e.taken < 0.5) stars.put(tmp[0], tmp[1], tmp[2], 0.20 + (t - e.taken) * 0.5, 1.0, 0.86, 0.6, here * (1 - (t - e.taken) / 0.5) * 0.7);
+    }
+    for (let i = 0; i < NDUST; i++) {
+      const o = i * 4;
+      toCamera(dust[o] + 0.05 * Math.sin(t * 0.11 + i), dust[o + 1] + 0.07 * Math.sin(t * 0.07 + i * 1.3), dust[o + 2], dustSeen, o);
+      dustSeen[o + 3] = dust[o + 3] * here * 0.34;
+    }
+  }
+
+  gl.viewport(0, 0, w, h);
+  gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+  gl.useProgram(P.back.p); gl.uniform2f(P.back.u.u_res, w, h); gl.uniform1f(P.back.u.u_time, t);
+  gl.bindVertexArray(null);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+
+  // glass beads: solid enough to hide what is behind them, soft only at their very edge
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  uniforms(P.bead, 1.0);
+  glass.draw();
+  // light that needs no surface: glows through whatever is in front of it
+  gl.depthMask(false); gl.disable(gl.DEPTH_TEST);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  if (here > 0.003) {
+    gl.useProgram(P.dust.p); gl.uniform2f(P.dust.u.u_f, fx, fy); gl.uniform2f(P.dust.u.u_pz, pzA, pzB); gl.uniform1f(P.dust.u.u_px, h);
+    gl.bindVertexArray(dustVao); gl.bindBuffer(gl.ARRAY_BUFFER, dustBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, dustSeen);
+    gl.drawArrays(gl.POINTS, 0, NDUST);
+  }
+  uniforms(P.glow, 2.4); gl.uniform1f(P.glow.u.u_star, 0);
+  halos.draw();
+  gl.uniform1f(P.glow.u.u_ext, 1.0); gl.uniform1f(P.glow.u.u_star, 1);
+  stars.draw();
+  // the eggs last: thin glass over whatever is inside them, hidden by any bead that is nearer
+  gl.enable(gl.DEPTH_TEST); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  uniforms(P.egg, 1.0);
+  shells.draw();
+  gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+  gl.bindVertexArray(null);
+
+  if (gauge && ++gaugeAge > 3) { gaugeAge = 0; drawGauge(); }
+}
+
+Kit.caption({
+  title: 'Kata',
+  premise: 'Suppose space had a fourth direction, at right angles to all three of ours. Hinton named its two ways ana and kata, as we say up and down. This animal lies across it. It is rigid and only turns, and these beads are the slice of it that happens to be in our space. It takes seeds out of sealed glass without opening it: from where it is, nothing here is closed.',
+  keys: 'drag: look round  ·  wheel: slide our space ana or kata  ·  0: come back  ·  A: sound',
+  shy: true,
+});
+window.kata = { world, cam, KATA, get w0() { return w0; }, set w0(v) { w0 = w0Want = v; lastSlide = 1e9; },
+  // what one picture really costs: draw n of them back to back, wait for the card to finish, and divide
+  cost(n) { const t0 = performance.now(); for (let i = 0; i < n; i++) draw(clock); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); return (performance.now() - t0) / n; } };
+Kit.run({ step, draw });
+</script>
+</body>
+</html>

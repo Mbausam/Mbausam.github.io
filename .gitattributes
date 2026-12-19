@@ -1,0 +1,9 @@
+# Keep line endings the same on every computer that works on the site.
+* text=auto eol=lf
+
+*.webp  binary
+*.jpg   binary
+*.png   binary
+*.ico   binary
+*.mp4   binary
+*.woff2 binary

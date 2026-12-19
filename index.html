@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Samuel Mbau: code you can watch, play and check</title>
+<meta name="description" content="Samuel Mbau is a developer in Nairobi who builds animations, simulations and science videos out of code, and the checks that keep them honest. Open to remote work.">
+<meta name="author" content="Samuel Mbau">
+<meta name="theme-color" content="#0A1020">
+<link rel="canonical" href="https://mbausam.github.io/">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Samuel Mbau">
+<meta property="og:title" content="Samuel Mbau: code you can watch, play and check">
+<meta property="og:description" content="Animations on invented physics, science videos where every number has a source, and simulations whose balance is tested. Built in Nairobi.">
+<meta property="og:url" content="https://mbausam.github.io/">
+<meta property="og:image" content="https://mbausam.github.io/assets/img/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Samuel Mbau. I build things out of code that you can watch, play and check. Behind the words, a still from Lightwake: stone pillars casting shadows in cyan, magenta and yellow.">
+<meta name="twitter:card" content="summary_large_image">
+
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/img/touch-icon.png">
+<link rel="preload" href="assets/fonts/alegreya-roman.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/sofia-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css">
+<noscript><style>.needs-js { display: none !important; }</style></noscript>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "Person",
+  "name": "Samuel Mbau",
+  "url": "https://mbausam.github.io/",
+  "jobTitle": "Software developer",
+  "description": "Builds animations, simulations and science videos out of code, and the checks that keep them honest.",
+  "address": { "@type": "PostalAddress", "addressLocality": "Nairobi", "addressCountry": "KE" },
+  "sameAs": ["https://github.com/Mbausam", "https://www.linkedin.com/in/samuel-mbau-4b6223259/"]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#work">Skip to the work</a>
+
+<header class="top">
+  <div class="wrap top__in">
+    <a class="top__name" href="#hero">Samuel Mbau</a>
+    <nav class="top__nav" aria-label="Sections">
+      <a href="#work">Work</a>
+      <a href="#method">Method</a>
+      <a href="#about">About</a>
+      <a href="#contact">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<!-- ============ first screen: one of the pieces, running, with a wall label ============ -->
+<section class="hero" id="hero" aria-labelledby="name">
+  <div class="stage" id="stage" data-piece="unseen/pieces/lightwake.html?hero&amp;plan=1">
+    <img class="stage__still" id="stage-still"
+         src="assets/img/hero-lightwake.webp"
+         srcset="assets/img/hero-lightwake-800.webp 800w, assets/img/hero-lightwake.webp 1600w" sizes="100vw"
+         width="1600" height="1000" fetchpriority="high" decoding="async"
+         alt="A lamp among stone pillars on a paved floor. Each pillar's shadow trails behind it three times over, in cyan, magenta and yellow.">
+  </div>
+
+  <div class="hero__caption">
+    <p class="hero__state"><span class="tag tag--open" id="stage-state">Still</span> <span id="stage-note">A frame, not yet running.</span></p>
+    <p><cite>Lightwake</cite>, the sixth of thirteen pieces in <cite>Unseen</cite>. You carry the lamp. Light is slow here, each colour at its own speed, so you can outrun it. <span class="for-mouse">Move your pointer, and click to flash.</span><span class="for-touch">Drag a finger across it, and tap to flash.</span></p>
+    <p class="hero__controls">
+      <button type="button" class="btn btn--quiet" id="stage-toggle" hidden>Pause</button>
+      <a href="unseen/pieces/lightwake.html">Open it full screen</a>
+    </p>
+  </div>
+
+  <div class="placard placard--hero">
+    <h1 id="name">Samuel Mbau</h1>
+    <p class="hero__line">I build things out of code that you can watch, play and check.</p>
+    <p class="hero__where">Developer in Nairobi, Kenya. Open to remote work.</p>
+    <p class="hero__actions">
+      <a class="btn btn--primary" href="#work">See the work</a>
+      <a class="btn" href="#contact">Get in touch</a>
+    </p>
+  </div>
+</section>
+
+<!-- ============ in short ============ -->
+<section class="intro" aria-label="In short">
+  <div class="wrap intro__in">
+    <div class="intro__text">
+      <p>Most of what I make starts with a &ldquo;what if&rdquo; and ends with a measurement. What if light crossed a room at walking pace? What if a video failed its build when a number had no source? I build the answer, then check that it holds.</p>
+      <p class="intro__promise">Every figure on this page has a footnote that says how I know. That is the whole idea.</p>
+    </div>
+    <ul class="figures">
+      <li>
+        <strong class="figure__n">40</strong>
+        <span class="figure__what">finished videos, every frame rendered from code<sup class="fn"><a href="#fn1" id="r1" aria-label="Footnote 1">1</a></sup></span>
+        <span class="figure__how"><span class="tag tag--true">Counted</span> in the finished folder</span>
+      </li>
+      <li>
+        <strong class="figure__n">69,845</strong>
+        <span class="figure__what">lines of Python in the studio that makes them<sup class="fn"><a href="#fn2" id="r2" aria-label="Footnote 2">2</a></sup></span>
+        <span class="figure__how"><span class="tag tag--true">Counted</span> from the repository</span>
+      </li>
+      <li>
+        <strong class="figure__n">60<small> fps</small></strong>
+        <span class="figure__what">for all thirteen animations, on a 2017 laptop with integrated graphics<sup class="fn"><a href="#fn3" id="r3" aria-label="Footnote 3">3</a></sup></span>
+        <span class="figure__how"><span class="tag tag--true">Measured</span> on that laptop</span>
+      </li>
+      <li>
+        <strong class="figure__n">0</strong>
+        <span class="figure__what">AI-generated pictures or video, in the films or on this site<sup class="fn"><a href="#fn4" id="r4" aria-label="Footnote 4">4</a></sup></span>
+        <span class="figure__how"><span class="tag tag--true">House rule</span> since the first frame</span>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============ the work ============ -->
+<section class="works" id="work" aria-labelledby="work-h">
+  <div class="wrap">
+    <header class="head">
+      <h2 id="work-h">What have I made?</h2>
+      <p>Six pieces of work. Titles in italics are the works themselves; the small print says what each is made of and how I know it holds up.</p>
+    </header>
+
+    <!-- 1 the studio -->
+    <article class="work" id="studio">
+      <div class="placard">
+        <h3><cite>Code Video Studio</cite></h3>
+        <p class="placard__meta">2026, ongoing<br>Python, Manim, NumPy, FFmpeg, Blender, Node</p>
+        <p>A one-person film studio where every video is rendered from code. The script is the clock: scenes ask the narration when each beat starts, numbers on screen are computed from a table of sources, and a linter reads each script for its hook, promise and payoff before anything is animated.</p>
+        <p>Nothing counts as finished until the export has been decoded and checked. There are no AI-generated pictures or video. The narration is a synthetic voice.</p>
+        <ul class="checks">
+          <li><span class="tag tag--true">Counted</span> 40 finished videos: 7 long explainers, 28 Shorts, 3 ambient films of one to three hours, 2 loops.<sup class="fn"><a href="#fn1" aria-label="Footnote 1">1</a></sup></li>
+          <li><span class="tag tag--true">Checked</span> One documentary took 17 fact fixes before it was allowed out. One finished Short was dropped when a fact-check traced its key detail to a misdated source.<sup class="fn"><a href="#fn5" id="r5" aria-label="Footnote 5">5</a></sup></li>
+          <li><span class="tag tag--open">Not live yet</span> The channel itself has not launched. The clips here are the first public showing.</li>
+        </ul>
+        <p class="placard__links"><a href="#contact">Ask me for a walkthrough</a><span class="aside">The repository is private.</span></p>
+      </div>
+
+      <div class="plate plate--screens">
+        <figure class="player player--wide">
+          <div class="player__frame">
+            <video controls preload="none" playsinline width="960" height="540"
+                   poster="assets/img/videos/how-big-is-space.webp"
+                   data-label="Play the first 26 seconds of How Big Is Space, with sound">
+              <source src="assets/video/how-big-is-space-opening.mp4" type="video/mp4">
+              <track kind="captions" src="assets/video/how-big-is-space-opening.vtt" srclang="en" label="English">
+            </video>
+          </div>
+          <figcaption><cite>How Big Is Space? A True-Scale Tour</cite>, 8 min 12 s. This is its first 26 seconds, narration included.</figcaption>
+        </figure>
+
+        <div class="shorts">
+          <figure class="player player--tall">
+            <div class="player__frame">
+              <video controls preload="none" playsinline width="540" height="960"
+                     poster="assets/img/videos/short-fold-paper.webp"
+                     data-label="Play the Short: Fold paper 42 times, reach the Moon. 35 seconds, with music">
+                <source src="assets/video/short-fold-paper.mp4" type="video/mp4">
+              </video>
+            </div>
+            <figcaption><cite>Fold paper 42 times, reach the Moon</cite>, 35 s</figcaption>
+          </figure>
+          <figure class="player player--tall">
+            <div class="player__frame">
+              <video controls preload="none" playsinline width="540" height="960"
+                     poster="assets/img/videos/short-everest-trench.webp"
+                     data-label="Play the Short: Drop Everest into the deepest ocean trench. 29 seconds, with music">
+                <source src="assets/video/short-everest-trench.mp4" type="video/mp4">
+              </video>
+            </div>
+            <figcaption><cite>Drop Everest into the deepest trench. Would it stick out?</cite> 29 s</figcaption>
+          </figure>
+          <figure class="player player--tall">
+            <div class="player__frame">
+              <video controls preload="none" playsinline width="540" height="960"
+                     poster="assets/img/videos/short-which-tile.webp"
+                     data-label="Play the Short: Which tile is darker? 24 seconds, with music">
+                <source src="assets/video/short-which-tile.mp4" type="video/mp4">
+              </video>
+            </div>
+            <figcaption><cite>Which tile is darker?</cite> 24 s</figcaption>
+          </figure>
+          <figure class="player player--tall">
+            <div class="player__frame">
+              <video controls preload="none" playsinline width="540" height="960"
+                     poster="assets/img/videos/short-volcano-bicycle.webp"
+                     data-label="Play the Short: Did a volcano invent the bicycle? 32 seconds, with music">
+                <source src="assets/video/short-volcano-bicycle.mp4" type="video/mp4">
+              </video>
+            </div>
+            <figcaption><cite>Did a volcano invent the bicycle?</cite> 32 s</figcaption>
+          </figure>
+        </div>
+
+        <div class="shelf">
+          <p class="shelf__label">Eight more of the 28 Shorts, as stills</p>
+          <ul>
+            <li><img loading="lazy" decoding="async" width="270" height="480" src="assets/img/videos/shelf-one-metre-sun.webp" alt="Short: if the Sun were one metre wide, where is the nearest star?"></li>
+            <li><img loading="lazy" decoding="async" width="270" height="480" src="assets/img/videos/shelf-planets-fit.webp" alt="Short: do all the planets fit between Earth and the Moon?"></li>
+            <li><img loading="lazy" decoding="async" width="270" height="480" src="assets/img/videos/shelf-cleopatra.webp" alt="Short: Cleopatra lived closer to the Moon landing than to the Great Pyramid."></li>
+            <li><img loading="lazy" decoding="async" width="270" height="480" src="assets/img/videos/shelf-earth-one-day.webp" alt="Short: Earth's 4.54 billion years as one day. Humans arrive six seconds before midnight."></li>
+            <li><img loading="lazy" decoding="async" width="270" height="480" src="assets/img/videos/shelf-fall-through-earth.webp" alt="Short: fall through the Earth and come out the other side in 38 minutes."></li>
+            <li><img loading="lazy" decoding="async" width="270" height="480" src="assets/img/videos/shelf-sunlight-to-mars.webp" alt="Short: how long does sunlight take to reach Mars? 12 minutes 40 seconds."></li>
+            <li><img loading="lazy" decoding="async" width="270" height="480" src="assets/img/videos/shelf-gold-relativity.webp" alt="Short: this is gold without relativity."></li>
+            <li><img loading="lazy" decoding="async" width="270" height="480" src="assets/img/videos/shelf-sitting-still.webp" alt="Short: you're sitting still, at 1,674 kilometres an hour."></li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- 2 footnoted -->
+    <article class="work" id="footnoted">
+      <div class="placard">
+        <h3><cite>footnoted</cite></h3>
+        <p class="placard__meta">2026, in progress<br>Python, pytest, GitHub Actions</p>
+        <p>Automated tests for videos made with code. You write a script and footnoted builds the video. The build fails if a number has no source, or if a scene drifts out of sync with the narration. Change one line and only the affected chapters render again.</p>
+        <p>I am lifting it out of the studio, where an earlier version built six long explainers, into an open-source tool. I make the design decisions and review the code; Claude, Anthropic's AI model, writes much of it.</p>
+        <ul class="checks">
+          <li><span class="tag tag--open">In review</span> The first milestone passes 107 tests in CI and I have not merged it. My review sent it back: it let &ldquo;half a million&rdquo; stand in for 1,000,000.<sup class="fn"><a href="#fn6" id="r6" aria-label="Footnote 6">6</a></sup></li>
+          <li><span class="tag tag--open">Private for now</span> It goes public after a check that nothing private is left in its history.</li>
+        </ul>
+      </div>
+
+      <div class="plate plate--term">
+        <figure class="term">
+          <pre><code><span class="term__in">$ footnoted check</span>
+chapters/c1/narration.md:2: [1-01] says 13, but its source "folding_record" says 12 folds
+1 problem found</code></pre>
+          <figcaption><span class="tag tag--true">Real output</span> The message format the test suite holds the tool to.</figcaption>
+        </figure>
+        <figure class="term">
+          <pre><code><span class="term__in">$ python -m pytest</span>
+======== 107 passed, 1 skipped in 0.41s ========</code></pre>
+          <figcaption><span class="tag tag--true">Real output</span> GitHub Actions, 12 December 2026.</figcaption>
+        </figure>
+        <div class="term__rules">
+          <p>What a line of narration looks like, and the row that backs it:</p>
+          <pre><code>- [2-01] The record is 12 folds. {fact: folding_record}
+
+id,value,also,source
+folding_record,12 folds,2002,Record book</code></pre>
+          <p>Change 12 to 13 and the build stops. Nothing is rounded: 440,000 km is not 439,805 km unless the source row says the rounded figure is allowed.</p>
+        </div>
+      </div>
+    </article>
+
+    <!-- 3 Unseen -->
+    <article class="work" id="unseen">
+      <div class="placard">
+        <h3><cite>Unseen</cite></h3>
+        <p class="placard__meta">2026<br>JavaScript, WebGL2, GLSL, Canvas, Web Audio, WebCodecs</p>
+        <p>Thirteen animations, each from a premise that, as far as I can tell, nobody had animated: light that crosses a room at walking pace, shadow that settles like soot, an animal that lies across a fourth direction. None is a flow field, a flock or a fractal.</p>
+        <p>Ten run on rules I made up and three on true ones that are rarely watched. Each is a single HTML file with no dependencies and no build step. Sound is synthesised in the browser, and one key records an MP4 through a small writer in the shared runtime, with no library.</p>
+        <ul class="checks">
+          <li><span class="tag tag--true">Measured</span> 60 frames a second at 1920 &times; 1080 on Intel HD 620 graphics, every piece.<sup class="fn"><a href="#fn3" aria-label="Footnote 3">3</a></sup></li>
+          <li><span class="tag tag--true">Counted</span> 12 to 85 KB a piece, and one shared runtime of about 600 lines.<sup class="fn"><a href="#fn7" id="r7" aria-label="Footnote 7">7</a></sup></li>
+          <li><span class="tag tag--open">Can't be proven</span> That nobody made these first. I searched; novelty can only be looked for.</li>
+        </ul>
+        <p class="placard__links"><a href="unseen/index.html">Walk through the gallery, all thirteen running</a></p>
+      </div>
+
+      <div class="plate plate--tiles">
+        <ul class="tiles">
+          <li><a class="tile" href="unseen/pieces/slow-light.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/slow-light.webp" alt="Spirals of cyan, magenta and yellow shadow on a pale floor."><span class="tile__t"><cite>Slow Light</cite></span><span class="tile__k">Invented physics</span></a></li>
+          <li><a class="tile" href="unseen/pieces/revival.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/revival.webp" alt="A fine lattice of coloured points repeating across a dark field."><span class="tile__t"><cite>Revival</cite></span><span class="tile__k">Hidden arithmetic</span></a></li>
+          <li><a class="tile" href="unseen/pieces/flatland-loom.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/flatland-loom.webp" alt="Coloured tubes braided across a blue woven cloth."><span class="tile__t"><cite>Flatland Loom</cite></span><span class="tile__k">An impossible camera</span></a></li>
+          <li><a class="tile" href="unseen/pieces/clockwork-plankton.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/clockwork-plankton.webp" alt="Small coloured gears drifting and meshing in dark water."><span class="tile__t"><cite>Clockwork Plankton</cite></span><span class="tile__k">A mechanical ecology</span></a></li>
+          <li><a class="tile" href="unseen/pieces/kintsugi.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/kintsugi.webp" alt="A dark plate covered in crossing seams of gold."><span class="tile__t"><cite>Kintsugi</cite></span><span class="tile__k">A ritual without an end</span></a></li>
+          <li><a class="tile" href="unseen/pieces/lightwake.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/lightwake.webp" alt="Two rows of pillars whose shadows sweep away in coloured bands."><span class="tile__t"><cite>Lightwake</cite></span><span class="tile__k">You carry the lamp</span></a></li>
+          <li><a class="tile" href="unseen/pieces/shadowfall.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/shadowfall.webp" alt="A hanging mobile on a pale wall, its shadows peeling away and falling."><span class="tile__t"><cite>Shadowfall</cite></span><span class="tile__k">A new substance</span></a></li>
+          <li><a class="tile" href="unseen/pieces/heavy-light.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/heavy-light.webp" alt="Domes of blue, green and red light arching over a stone wall."><span class="tile__t"><cite>Heavy Light</cite></span><span class="tile__k">Light with weight</span></a></li>
+          <li><a class="tile" href="unseen/pieces/singing-ice.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/singing-ice.webp" alt="Cracks and faint rings spreading across dark lake ice."><span class="tile__t"><cite>Singing Ice</cite></span><span class="tile__k">A true thing, slowed down</span></a></li>
+          <li><a class="tile" href="unseen/pieces/midnight-zone.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/midnight-zone.webp" alt="Rings of red, green and blue light expanding in black water."><span class="tile__t"><cite>Midnight Zone</cite></span><span class="tile__k">Slow light, deep water</span></a></li>
+          <li><a class="tile" href="unseen/pieces/kata.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/kata.webp" alt="A cluster of glassy beads among floating glass spheres, each holding a spark."><span class="tile__t"><cite>Kata</cite></span><span class="tile__k">A direction we don't have</span></a></li>
+          <li><a class="tile" href="unseen/pieces/staring-world.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/staring-world.webp" alt="A rust-coloured planet with one dark eye of open ocean facing its star."><span class="tile__t"><cite>A World That Stares</cite></span><span class="tile__k">The nearest other world</span></a></li>
+          <li><a class="tile" href="unseen/pieces/what-the-snow-kept.html"><img loading="lazy" decoding="async" width="800" height="500" src="assets/img/unseen/what-the-snow-kept.webp" alt="Animal tracks crossing blue snow under the long shadows of bare trees."><span class="tile__t"><cite>What the Snow Kept</cite></span><span class="tile__k">Only the tracks</span></a></li>
+          <li class="tiles__more"><a class="tile tile--more" href="unseen/index.html"><span>Each still opens its piece, live. Or walk the whole gallery in order.</span></a></li>
+        </ul>
+      </div>
+    </article>
+
+    <!-- 4 Watershed -->
+    <article class="work" id="watershed">
+      <div class="placard">
+        <h3><cite>Watershed</cite></h3>
+        <p class="placard__meta">2026<br>JavaScript, WebGL2 with no engine, an agent-based simulation</p>
+        <p>A valley in a box where everything alive chooses for itself: deer, a wolf pack, rabbits, foxes, fish, birds and a bear. Wolves keep the deer wary of the riverbanks, so willows grow there, and willow roots hold the river narrow and clear. Send the wolves away and, over about twelve valley days, the river widens and browns.</p>
+        <p>It is drawn from scratch: around 100,000 flat-shaded triangles, a shadow map redrawn every frame and a tilt-shift lens, with a day and a night.</p>
+        <ul class="checks">
+          <li><span class="tag tag--true">Tested</span> &ldquo;Balanced&rdquo; is a test result. The rules touch no browser code, so they run in Node across seeds for up to 100 valley days. With wolves: 25 to 75 deer. Without: about 150, then a crash.<sup class="fn"><a href="#fn8" id="r8" aria-label="Footnote 8">8</a></sup></li>
+          <li><span class="tag tag--true">Measured</span> 60 frames a second on the same laptop. It gives up resolution before it drops a frame.<sup class="fn"><a href="#fn3" aria-label="Footnote 3">3</a></sup></li>
+          <li><span class="tag tag--open">Disputed</span> Ecologists still argue over how far the real Yellowstone story goes. The page says so.</li>
+        </ul>
+        <p class="placard__links"><a href="watershed/index.html">Open the valley and send the wolves away</a></p>
+      </div>
+
+      <div class="plate plate--picture">
+        <a class="picture" href="watershed/index.html">
+          <img loading="lazy" decoding="async" width="1600" height="1000"
+               src="assets/img/watershed.webp" srcset="assets/img/watershed-800.webp 800w, assets/img/watershed.webp 1600w"
+               sizes="(max-width: 900px) 100vw, 800px"
+               alt="A block of low-poly valley at dusk: pine forest, a river running through meadow to a waterfall at the cut edge, snow on two peaks.">
+        </a>
+      </div>
+    </article>
+
+    <!-- 5 Nebula Brewery -->
+    <article class="work" id="nebula">
+      <div class="placard">
+        <h3><cite>Nebula Brewery</cite></h3>
+        <p class="placard__meta">2026<br>JavaScript, WebGL2, GLSL, Web Audio</p>
+        <p>An idle game set in a bar at the edge of the universe. You click a star, brew stardust and, by accident, learn astrophysics. Twenty places are drawn live, from Earth orbit to the edge of what can be seen. Every fact is real; the jokes are how it gets delivered.</p>
+        <p>The black hole at the galaxy's core is a true Schwarzschild one: every pixel follows a solved light path. No dependencies and no build step.</p>
+        <ul class="checks">
+          <li><span class="tag tag--true">To scale</span> The star chart puts every place at its real distance on a logarithmic ruler, 408 km to 46.5 billion light-years.<sup class="fn"><a href="#fn9" id="r9" aria-label="Footnote 9">9</a></sup></li>
+          <li><span class="tag tag--true">Public</span> The source is open and the game is live.</li>
+        </ul>
+        <p class="placard__links"><a href="https://mbausam.github.io/nebula-brewery/">Play it</a> <a href="https://github.com/Mbausam/nebula-brewery">Read the source</a></p>
+      </div>
+
+      <div class="plate plate--picture">
+        <a class="picture" href="https://mbausam.github.io/nebula-brewery/">
+          <img loading="lazy" decoding="async" width="1280" height="800"
+               src="assets/img/nebula-brewery.webp" srcset="assets/img/nebula-brewery-800.webp 800w, assets/img/nebula-brewery.webp 1280w"
+               sizes="(max-width: 900px) 100vw, 800px"
+               alt="The game's screen: a black hole wrapped in a bright orange disc of light, seen through the window of a bar, with a menu of things to buy at the right.">
+        </a>
+      </div>
+    </article>
+
+    <!-- 6 Reddington -->
+    <article class="work" id="reddington">
+      <div class="placard">
+        <h3><cite>Reddington Once Said</cite></h3>
+        <p class="placard__meta">2026<br>Python, FastAPI, React, Vite</p>
+        <p>A searchable archive of every quotable line from one television character, Raymond Reddington of <cite>The Blacklist</cite>, across ten seasons. Each line records who he was talking to, its themes and a rating, and a FastAPI service answers with filters, search and a quote of the day. The front end is React with its own CSS and no component library.</p>
+        <ul class="checks">
+          <li><span class="tag tag--true">Counted</span> 1,868 lines in the published data file.<sup class="fn"><a href="#fn10" id="r10" aria-label="Footnote 10">10</a></sup></li>
+          <li><span class="tag tag--open">Machine-tagged</span> Themes and ratings were extracted with a language model, not by hand.</li>
+        </ul>
+        <p class="placard__links"><a href="https://github.com/Mbausam/reddington-once-said">Read the source</a> <span class="aside">A fan project, not affiliated with the show.</span></p>
+      </div>
+
+      <div class="plate plate--quote">
+        <figure class="record">
+          <blockquote><p>We never really know anyone, do we?</p></blockquote>
+          <figcaption>
+            <pre><code><span class="term__in">GET /api/quotes/random</span>
+{
+  "season": 1, "episode": 2,
+  "episode_title": "The Freelancer",
+  "character_addressed": "Lizzie",
+  "themes": ["truth", "trust", "betrayal"],
+  "quote_type": "wisdom",
+  "iconic_rating": 5
+}</code></pre>
+          </figcaption>
+        </figure>
+      </div>
+    </article>
+  </div>
+</section>
+
+<!-- ============ before these ============ -->
+<section class="earlier" id="earlier" aria-labelledby="earlier-h">
+  <div class="wrap">
+    <header class="head">
+      <h2 id="earlier-h">What came before?</h2>
+      <p>The learning years, left public on purpose. Each of these taught me something I still use.</p>
+    </header>
+    <div class="table-scroll">
+      <table class="builds">
+        <thead>
+          <tr><th scope="col">Year</th><th scope="col">Project</th><th scope="col">What it is</th><th scope="col">Made with</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>2026</td><th scope="row"><a href="https://github.com/Mbausam/password-manager">Password Manager</a></th><td>A self-hosted vault: AES-256-GCM encryption, PBKDF2 key derivation and a rate-limited login.</td><td>Node, Fastify, SQLite</td></tr>
+          <tr><td>2026</td><th scope="row"><a href="https://github.com/Mbausam/python-bots">Python Bots</a></th><td>Seven browser automations and scrapers, among them a price tracker that emails when a price drops.</td><td>Selenium, Playwright, BeautifulSoup</td></tr>
+          <tr><td>2026</td><th scope="row"><a href="https://github.com/Mbausam/Pong-Remastered">Pong: Remastered</a></th><td>Pong with an opponent that eases off when you are losing and sharpens when you are winning.</td><td>Python, Pygame</td></tr>
+          <tr><td>2026</td><th scope="row"><a href="https://github.com/Mbausam/Snake-Game">Space Snake</a></th><td>Snake among asteroid fields, with three speeds and a bonus food worth more the harder you play.</td><td>Python, Pygame</td></tr>
+          <tr><td>2026</td><th scope="row"><a href="https://github.com/Mbausam/MyQuizzlerApp">Quizzler Pro</a></th><td>A trivia app with categories, difficulty levels, a timer and streaks, its questions fetched live.</td><td>Python, Tkinter</td></tr>
+          <tr><td>2026</td><th scope="row"><a href="https://github.com/Mbausam/umbrella-reminder">Umbrella Reminder</a></th><td>Reads the forecast and sends a WhatsApp message if rain is due in the next twelve hours.</td><td>Python, OpenWeatherMap, Twilio</td></tr>
+          <tr><td>2025</td><th scope="row"><a href="https://github.com/Mbausam/Weather-App">WeatherSphere</a></th><td>A weather dashboard for any city, with a 24-hour temperature chart.</td><td>Python, Streamlit, Plotly</td></tr>
+          <tr><td>2023</td><th scope="row"><a href="https://github.com/Mbausam/alx-system_engineering-devops">ALX system engineering</a></th><td>Shell scripting exercises from ALX's software engineering programme. My first commits.</td><td>Bash</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ method ============ -->
+<section class="method" id="method" aria-labelledby="method-h">
+  <div class="wrap">
+    <header class="head">
+      <h2 id="method-h">How do I know it's right?</h2>
+      <p>I don't trust &ldquo;done&rdquo; until something that could have failed has passed.</p>
+    </header>
+
+    <div class="rules">
+      <div class="rule">
+        <h3>Measured on the worst machine I own</h3>
+        <p>Every frame rate here was taken on a 2017 laptop with integrated graphics. If it is smooth there, it is smooth for you. The first eight animations looked finished and were really running at 10 to 36 frames a second on that card. Measuring exposed it, all eight now hold 60, and no piece has shipped unmeasured since.<sup class="fn"><a href="#fn3" aria-label="Footnote 3">3</a></sup></p>
+      </div>
+      <div class="rule">
+        <h3>An export isn't done until it's decoded</h3>
+        <p>My agents once reported a video recorder as working because it wrote files of a believable size. I opened them: six and nine frames a second, with freezes of up to three seconds. The recorder was rebuilt, and the rule is now that a file's size proves nothing. Count the frames, measure the gaps, play it.<sup class="fn"><a href="#fn11" id="r11" aria-label="Footnote 11">11</a></sup></p>
+      </div>
+      <div class="rule">
+        <h3>Every number has a source</h3>
+        <p>In the studio a number in the narration carries the name of a row in a table of sources. A linter stops the build if one doesn't, and an independent fact-check rereads every claim before a film is voiced. On screen each frame says what it is: to scale, not to scale, calculated, or an illustration.</p>
+      </div>
+      <div class="rule">
+        <h3>Say what isn't known</h3>
+        <p><cite>Watershed</cite> admits that ecologists still argue about its premise. The climate under <cite>A World That Stares</cite> rests on a guess about thin air, and the code says so on the line where the guess is made. I can't prove nobody animated these ideas before me. I can only say I looked.</p>
+      </div>
+    </div>
+
+    <header class="head head--second">
+      <h2 id="crew-h">How does one person ship this much?</h2>
+      <p>I don't work alone and I don't pretend to. I direct a crew of AI agents through Claude Code. I decide what gets built and why, write the briefs, set the rules and review what comes back. They do most of the typing. The judgement is the job.</p>
+    </header>
+
+    <div class="crew">
+      <ol class="crew__line" aria-label="How a video moves through the studio">
+        <li><strong>Scout</strong><span>Researches idea cards: the hook, the facts on primary sources, proof that people want it.</span></li>
+        <li><strong>Planner</strong><span>Turns one idea into a promise, a cold open and a spine of chapters.</span></li>
+        <li><strong>Script doctor</strong><span>Reads the draft like an editor and lints it: hook, open loops, payoffs, writing for the ear.</span></li>
+        <li><strong>Chapter builders</strong><span>One agent a chapter, in parallel, on a shared kit. A gate lets two heavy renders run at once, so the laptop survives.</span></li>
+        <li><strong>Fact-checker</strong><span>Independent and adversarial. Every number, date and name against the sources.</span></li>
+        <li class="crew__me"><strong>Me</strong><span>I pick the ideas, set the house rules, choose the narrators by ear and decide what ships.</span></li>
+      </ol>
+      <p class="crew__note"><span class="tag tag--true">Logged</span> On 3 December 2026 that crew made 37 runs in one session and came back with three long videos, a three-hour ambient film and eight Shorts.<sup class="fn"><a href="#fn12" id="r12" aria-label="Footnote 12">12</a></sup></p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ about ============ -->
+<section class="about" id="about" aria-labelledby="about-h">
+  <div class="wrap">
+    <header class="head">
+      <h2 id="about-h">Where did I come from?</h2>
+    </header>
+
+    <div class="about__in">
+      <div class="about__text">
+        <p>I'm Samuel. Most people call me Sam. I live in Nairobi and do most of my building at night, headphones on, a render running.</p>
+        <p>I came to software sideways. ALX's software engineering programme in 2023 taught me the shell, and how to keep going when a project fights back. A data science certificate at Moringa School in 2025 gave me Python, SQL and a healthy suspicion of numbers that arrive without sources. Then a hundred days of Python projects turned finishing things into a habit: Snake, Pong, a quiz app, a small army of bots.</p>
+        <p>In late 2026 the work changed scale. I started running AI agents the way a producer runs a crew, and in about two weeks we had a film studio, thirteen animations and a valley with wolves in it.<sup class="fn"><a href="#fn13" id="r13" aria-label="Footnote 13">13</a></sup> The speed comes from the agents. Whether it is right is still my job.</p>
+        <p>None of it is for me. It is for whoever is on the other side of the screen: the person who finally feels how big space is, or sees why gold is gold. The work was sitting on one laptop in Nairobi. It should be somewhere people can find it, so here it is.</p>
+
+        <h3 class="about__sub">The path so far</h3>
+        <ol class="path">
+          <li><span class="path__y">2023</span><span>ALX software engineering programme. Shell, Linux and my first commits.</span></li>
+          <li><span class="path__y">2025</span><span>Moringa School, certificate in data science. Python, SQL, machine learning, Power BI.</span></li>
+          <li><span class="path__y">2025 to 2026</span><span>A hundred days of Python, then bigger things: a password manager, a quote archive with its own API, a game about brewing stardust.</span></li>
+          <li><span class="path__y">Late 2026</span><span>The studio, <cite>Unseen</cite>, <cite>Watershed</cite> and <cite>footnoted</cite>. Alongside all of it, freelance work for clients abroad.</span></li>
+        </ol>
+
+        <h3 class="about__sub">What I work in</h3>
+        <dl class="kit">
+          <div><dt>Languages</dt><dd>Python, JavaScript, GLSL, SQL, Bash</dd></div>
+          <div><dt>Pictures and sound</dt><dd>WebGL2, Canvas, Web Audio, WebCodecs, Manim, FFmpeg, scripted Blender</dd></div>
+          <div><dt>Web</dt><dd>HTML and CSS by hand, React, Node, Fastify, FastAPI, Streamlit</dd></div>
+          <div><dt>Checking</dt><dd>pytest, GitHub Actions, headless Chrome driven over its debugging protocol</dd></div>
+          <div><dt>Data</dt><dd>pandas, NumPy, Power BI, Excel, Tableau</dd></div>
+          <div><dt>Agents</dt><dd>Claude Code, with agent roles, skills and plugins I define</dd></div>
+        </dl>
+
+        <p class="about__off">Away from the editor: cryptography puzzles on CryptoHack, anything about space or the deep sea, the markets, and another run through <cite>The Blacklist</cite>.</p>
+      </div>
+
+      <div class="about__pics">
+        <figure class="pic pic--a">
+          <img loading="lazy" decoding="async" width="540" height="728" src="assets/img/me/graduation.webp" alt="Samuel in a navy graduation cap and gown with an orange tassel and stole, sitting in a car.">
+          <figcaption>Graduation day.</figcaption>
+        </figure>
+        <figure class="pic pic--b">
+          <img loading="lazy" decoding="async" width="480" height="640" src="assets/img/me/night-shift.webp" alt="Samuel at home in a grey hoodie with the hood up, headphones on and a black face mask, a laptop open on the desk behind him.">
+          <figcaption>Where most of this was built: after midnight, headphones on.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ next ============ -->
+<section class="next" id="next" aria-labelledby="next-h">
+  <div class="wrap">
+    <header class="head">
+      <h2 id="next-h">What's next?</h2>
+      <p>Two things are under way. The rest are on a shortlist, and I would rather show you an honest shortlist than a roadmap.</p>
+    </header>
+    <ul class="plans">
+      <li><span class="tag tag--open">In progress</span><p><cite>footnoted</cite> goes public: three more milestones, then the check that its history is clean.</p></li>
+      <li><span class="tag tag--open">Not live yet</span><p>The channel. Forty films are finished and packed with titles, thumbnails and captions. It needs a name and a launch.</p></li>
+      <li><span class="tag tag--open">Not started</span><p><cite>Nilipe</cite>, Swahili for &ldquo;pay me&rdquo;: a tamper-evident work log and dispute pack for gig workers. I have had a gig go unpaid. The next person should have receipts.</p></li>
+      <li><span class="tag tag--open">Not started</span><p>A payment engine for M-Pesa with a double-entry ledger, and tests for every way a payment can fail halfway.</p></li>
+      <li><span class="tag tag--open">Not started</span><p>A public benchmark: how well do AI models moderate chat in Sheng, Swahili and English?</p></li>
+      <li><span class="tag tag--open">Not started</span><p>A strategy game on Nairobi's matatu network, built on real route data.</p></li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============ contact ============ -->
+<section class="contact" id="contact" aria-labelledby="contact-h">
+  <div class="wrap contact__in">
+    <div class="contact__text">
+      <h2 id="contact-h">Want to build something?</h2>
+      <p>I'm open to remote roles and contract work: graphics and creative coding, Python tools and pipelines, front-end, data. I'm in Nairobi, three hours ahead of UTC<span id="clock" hidden>, where it is <time id="clock-time"></time> right now</span>.</p>
+      <p class="contact__mail">
+        <a id="mail" class="contact__big needs-js" href="#contact" data-u="samuelmbau01" data-d="gmail.com">Email me</a>
+        <button type="button" class="btn btn--quiet" id="mail-copy" hidden>Copy address</button>
+      </p>
+      <noscript><p class="contact__plain">samuelmbau01 [at] gmail [dot] com &nbsp; +254 740 890 297</p></noscript>
+      <dl class="reach">
+        <div class="needs-js"><dt>Phone</dt><dd><a id="phone" href="#contact" data-c="254" data-n="740890297">Call me</a></dd></div>
+        <div><dt>GitHub</dt><dd><a href="https://github.com/Mbausam">github.com/Mbausam</a></dd></div>
+        <div><dt>LinkedIn</dt><dd><a href="https://www.linkedin.com/in/samuel-mbau-4b6223259/">linkedin.com/in/samuel-mbau</a></dd></div>
+      </dl>
+    </div>
+    <img class="contact__face" loading="lazy" decoding="async" width="161" height="161" src="assets/img/me/face.webp" alt="Samuel, in a blue checked shirt.">
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot__in">
+    <section class="notes" aria-labelledby="notes-h">
+      <h2 id="notes-h">Footnotes</h2>
+      <ol>
+        <li id="fn1">Counted in the studio's folder of finished videos on 12 December 2026: 7 long explainers of 7 to 11 minutes, 28 Shorts, 3 ambient films of one to three hours and 2 loops. <a href="#r1" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn2"><code>git ls-files '*.py' | xargs cat | wc -l</code> in the studio's repository, 12 December 2026: 69,845 lines in 163 files. That includes the scene code of every video, not only the tools. <a href="#r2" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn3">Frames counted with requestAnimationFrame at 1920 &times; 1080 on an HP EliteBook 840 G4 (2017, Intel HD Graphics 620), November 2026, with the card cool. Before the fixes the first eight pieces ran at 10 to 36. Hot, the two pieces drawn without the graphics card's help read about 43, and <cite>Watershed</cite>, which draws about 100,000 triangles and a 2,048-pixel shadow map, lowers its resolution to hold 60. On 12 December the piece at the top of this page held 59 on that laptop, the same as it does alone. <a href="#r3" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn4">A rule, not a measurement. Every picture is either rendered from code or a licensed file recorded in a ledger. The narration is a synthetic voice, and much of the code is written by an AI model under my direction. Neither is hidden. <a href="#r4" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn5">The studio's session logs of 3 and 4 December 2026. The documentary is <cite>The Year a Volcano Stole Summer</cite>. <a href="#r5" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn6">The branch <code>milestone-1-facts-timing</code> of footnoted, GitHub Actions run of 12 December 2026: &ldquo;107 passed, 1 skipped&rdquo;. <a href="#r6" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn7">The thirteen files as they are served here: 12.3 KB for <cite>Slow Light</cite>, up to 84.5 KB for <cite>What the Snow Kept</cite>. The runtime they share was 604 lines before I added the mode that lets a piece run at the top of this page. <a href="#r7" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn8">The simulation alone, run in Node on 30 November 2026 over several seeds for 80 to 100 valley days each. With wolves: 25 to 75 deer, 2 to 9 wolves, willows on 70 to 90% of the banks. Without: deer peak near 150 and crash, willows fall to 10 to 25%, and the river is at its widest within about 12 valley days. <a href="#r8" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn9">The distances are the ones on the game's own star chart: from Earth orbit, 408 km up, to the edge of the observable universe, 46.5 billion light-years away. <a href="#r9" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn10">Counted in <code>output/reddington_quotes.json</code> in the public repository on 12 December 2026. 1,647 of the 1,868 carry the full set of tags. <a href="#r10" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn11">Two recordings made on 30 November 2026, read frame by frame. The replacement feeds frames to an H.264 encoder through WebCodecs and writes the MP4 itself. <a href="#r11" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn12">The studio's report for that session. The three long videos came back as drafts and were narrated and finished the next day. <a href="#r12" aria-label="Back to the text">&uarr;</a></li>
+        <li id="fn13">The first piece of <cite>Unseen</cite> was made on 28 November 2026. The first milestone of <cite>footnoted</cite> ran green on 12 December. <a href="#r13" aria-label="Back to the text">&uarr;</a></li>
+      </ol>
+    </section>
+
+    <section class="colophon" aria-labelledby="colophon-h">
+      <h2 id="colophon-h">About this page</h2>
+      <p>Written by hand in HTML, CSS and JavaScript. No framework, no build step, no trackers and no cookies. The piece at the top is running live; it is not a video.</p>
+      <p>Set in Alegreya and Sofia Sans, both under the SIL Open Font License.</p>
+      <p>Built the way I build everything: I directed and reviewed it, and Claude, Anthropic's AI model, wrote much of the code.</p>
+      <p class="colophon__c">&copy; 2026 Samuel Mbau</p>
+    </section>
+  </div>
+</footer>
+
+<script src="assets/js/site.js" defer></script>
+</body>
+</html>

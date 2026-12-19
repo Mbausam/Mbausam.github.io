@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flatland Loom</title>
+<style>
+  #map { position: fixed; right: 22px; bottom: 22px; width: 190px; height: 190px; pointer-events: none; z-index: 4; }
+</style>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+'use strict';
+/*
+  FLATLAND LOOM
+
+  Premise: an eye that lives in a flat world sees only a line — one row of colour,
+  brighter where things are near. This piece weaves every row that eye has ever seen
+  into a cloth: the newest moment along the top edge, the past hanging below it.
+
+  Nothing here is drawn in 3-D. A disc circling the eye becomes a tube; two discs
+  waltzing become a double helix; a spinning square becomes a twisted ribbon. The
+  depth you see is time. The little map (bottom right) shows the flat world itself.
+
+  Each row: one ray per column through the flat world, nearest hit wins, shaded by a
+  far-off sun, a head-lamp at the eye, and fog. Rows live in a texture used as a ring:
+  a new row overwrites the oldest, and the shader just starts reading one row later.
+*/
+
+const S = Kit.stage({ gl: true, maxDpr: 1.25 });   // every ray is cast on the CPU, so stay near one ray-pair per screen pixel
+const gl = S.gl;
+const TAU = Math.PI * 2;
+
+const FOV = 150 * Math.PI / 180;     // the eye's field of view
+const ROOM = 10;                     // radius of the round room the eye lives in
+const FOG = 9;                       // how far it can see before things dissolve
+const FOG_RGB = [0.010, 0.014, 0.032];
+
+/* ---------- the flat world ---------- */
+const JEWELS = [
+  [0.80, 0.10, 0.06], [0.92, 0.50, 0.05], [0.05, 0.50, 0.34], [0.06, 0.15, 0.72],
+  [0.62, 0.05, 0.36], [0.05, 0.52, 0.62], [0.30, 0.07, 0.46], [0.86, 0.72, 0.20],
+];
+const IVORY = [0.86, 0.80, 0.66];
+const dim = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+
+let bodies = [];
+const WALL_N = 8192, WALL = new Float32Array(WALL_N * 3);   // the room's wall, unrolled: colour by angle
+function makeWorld() {
+  bodies = [];
+  const colours = Kit.shuffle(JEWELS.slice());
+  let ci = 0;
+  const nextColour = () => colours[ci++ % colours.length];
+  // a "system" is a slow looping path; its members circle that path's moving centre
+  function system(reach) {
+    const a = Kit.range(0.3, 1.3);
+    return {
+      rho: Kit.range(1.7 + a + reach, 7.4), a, f1: Kit.range(0.05, 0.16), p1: Kit.range(0, TAU),
+      th: Kit.range(0, TAU), w: Kit.range(0.02, 0.085) * (Kit.rand() < 0.5 ? -1 : 1),
+      b: Kit.range(0, 0.6), f2: Kit.range(0.04, 0.13), p2: Kit.range(0, TAU),
+    };
+  }
+  function add(sys, d, om, ph, R, sides) {
+    const colA = nextColour(), style = Kit.rand();
+    const colB = style < 0.4 ? IVORY : style < 0.75 ? dim(colA, 0.28) : nextColour();
+    bodies.push({
+      sys, d, om, ph, R, sides,
+      spin: Kit.range(0.25, 1.1) * (Kit.rand() < 0.5 ? -1 : 1), sph: Kit.range(0, TAU),
+      bands: 2 * Kit.irange(1, 4), colA, colB, x: 0, y: 0, vx: null, vy: null,
+    });
+  }
+  for (let i = 0; i < 5; i++) { const R = Kit.range(0.34, 0.9); add(system(R), 0, 0, 0, R, 0); }            // soloists
+  for (let i = 0; i < 3; i++) {                                                                           // waltzing pairs
+    const R = Kit.range(0.22, 0.46), d = R + Kit.range(0.18, 0.5), om = Kit.range(0.7, 1.5) * (Kit.rand() < 0.5 ? -1 : 1);
+    const s = system(d + R), ph = Kit.range(0, TAU);
+    add(s, d, om, ph, R, 0); add(s, d, om, ph + Math.PI, R * Kit.range(0.7, 1), 0);
+  }
+  { const s = system(1.0), om = Kit.range(0.4, 0.7); for (let k = 0; k < 5; k++) add(s, 0.82, om, k * TAU / 5, 0.15, 0); }   // a carousel
+  { const s = system(0.95), om = -Kit.range(0.5, 0.9); for (let k = 0; k < 3; k++) add(s, 0.6, om, k * TAU / 3, 0.3, 0); }   // a trio
+  for (const sides of [3, 4, 6]) { const R = Kit.range(0.55, 0.95); add(system(R), 0, 0, 0, R, sides); }                    // spinning polygons
+  for (const b of bodies) if (b.sides) { b.vx = new Float64Array(b.sides + 1); b.vy = new Float64Array(b.sides + 1); }
+
+  // the wall: a dim striped curtain with a few lanterns hung on it
+  const lanterns = Array.from({ length: 7 }, (_, i) => ({ a: i * TAU / 7 + Kit.range(-0.25, 0.25), w: Kit.range(0.012, 0.03), k: Kit.range(0.5, 1.2) }));
+  for (let i = 0; i < WALL_N; i++) {
+    const ang = (i / WALL_N) * TAU - Math.PI;
+    const stripe = 0.5 + 0.5 * Math.sin(ang * 46), fold = 0.5 + 0.5 * Math.sin(ang * 7 + 1.0);
+    let r = 0.05 + 0.05 * stripe + 0.05 * fold, g = 0.07 + 0.06 * stripe + 0.07 * fold, b = 0.20 + 0.14 * stripe + 0.16 * fold;
+    for (const L of lanterns) {
+      let da = ang - L.a;
+      da -= TAU * Math.round(da / TAU);
+      const glow = L.k * Math.exp(-0.5 * (da / L.w) * (da / L.w));
+      r += 3.0 * glow; g += 1.7 * glow; b += 0.55 * glow;
+    }
+    WALL[3 * i] = r; WALL[3 * i + 1] = g; WALL[3 * i + 2] = b;
+  }
+}
+
+function place(b, t) {
+  const s = b.sys;
+  const rho = s.rho + s.a * Math.sin(s.f1 * t + s.p1);
+  const th = s.th + s.w * t + s.b * Math.sin(s.f2 * t + s.p2);
+  b.x = rho * Math.cos(th) + b.d * Math.cos(b.om * t + b.ph);
+  b.y = rho * Math.sin(th) + b.d * Math.sin(b.om * t + b.ph);
+}
+const eye = { x: 0, y: 0, psi: 0 };
+function placeEye(t) {
+  eye.x = 0.85 * Math.sin(0.083 * t);
+  eye.y = 0.65 * Math.sin(0.061 * t + 1.3);
+  eye.psi = 0.07 * t + 0.6 * Math.sin(0.19 * t) + 0.25 * Math.sin(0.43 * t + 2);
+}
+
+/* ---------- the cloth: a texture used as a ring of rows ---------- */
+const VERT = `#version 300 es
+in vec2 a;
+void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
+const FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D u_cloth;
+uniform vec2 u_res;
+uniform float u_head;       // texture row holding the newest moment
+uniform float u_px;
+out vec4 frag;
+void main() {
+  float j = u_res.y - gl_FragCoord.y;                 // pixels below the top edge = rows into the past
+  vec3 c = texture(u_cloth, vec2(gl_FragCoord.x / u_res.x, (u_head + j) / u_res.y)).rgb;
+  float age = j / u_res.y;                            // the past dims as it hangs lower
+  float fade = age < 0.55 ? 0.10 * age / 0.55 : 0.10 + 0.52 * (age - 0.55) / 0.45;
+  c = mix(c, vec3(0.016, 0.024, 0.047), fade);
+  c = mix(c, vec3(1.0), 0.5 * step(j, u_px));         // the present
+  frag = vec4(c, 1.0);
+}`;
+function compile(type, src) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+  return sh;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+gl.bindVertexArray(gl.createVertexArray());
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(gl.getAttribLocation(prog, 'a'));
+gl.vertexAttribPointer(gl.getAttribLocation(prog, 'a'), 2, gl.FLOAT, false, 0, 0);
+const uRes = gl.getUniformLocation(prog, 'u_res'), uHead = gl.getUniformLocation(prog, 'u_head'), uPx = gl.getUniformLocation(prog, 'u_px');
+const tex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+let W = 0, H = 0, W2, cloth = null, head = 0, rowBytes, simT = 0, rowDebt = 0, woven = 0;
+let CT, ST, UX, UY, zb, cr, cg, cb, acc;
+const GAMMA = new Uint8Array(4097);
+for (let i = 0; i <= 4096; i++) GAMMA[i] = Math.round(255 * Math.pow(i / 4096, 1 / 2.2));
+
+function build() {
+  const old = cloth, oldW = W, oldH = H, oldHead = head;
+  W = S.w; H = S.h; W2 = W * 2;                        // two rays per pixel, averaged
+  cloth = new Uint8Array(W * H * 4);                   // a copy of the texture, so a resize can keep the cloth
+  for (let i = 0; i < cloth.length; i += 4) { cloth[i] = 5; cloth[i + 1] = 7; cloth[i + 2] = 13; cloth[i + 3] = 255; }
+  if (old) {
+    for (let j = 0; j < H; j++) {
+      const src = ((oldHead + Math.floor(j * oldH / H)) % oldH) * oldW * 4, dst = j * W * 4;
+      for (let x = 0; x < W; x++) {
+        const s = src + Math.floor(x * oldW / W) * 4, d = dst + x * 4;
+        cloth[d] = old[s]; cloth[d + 1] = old[s + 1]; cloth[d + 2] = old[s + 2];
+      }
+    }
+  }
+  head = 0;
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, cloth);
+  rowBytes = new Uint8Array(W * 4);
+  CT = new Float64Array(W2); ST = new Float64Array(W2);
+  for (let i = 0; i < W2; i++) {
+    const a = ((i + 0.5) / W2 - 0.5) * FOV;
+    CT[i] = Math.cos(a); ST[i] = Math.sin(a);
+  }
+  UX = new Float64Array(W2); UY = new Float64Array(W2);
+  zb = new Float64Array(W2); cr = new Float32Array(W2); cg = new Float32Array(W2); cb = new Float32Array(W2);
+  acc = new Float32Array(W2 * 3);
+}
+
+// light a surface point: albedo (r,g,b), outward normal n, ray direction u, distance d
+let sunX = 1, sunY = 0, outR = 0, outG = 0, outB = 0;
+function shade(r, g, b, nx, ny, ux, uy, d) {
+  const diff = Math.max(0, nx * sunX + ny * sunY);
+  const headlamp = Math.max(0, -(nx * ux + ny * uy));
+  const hx = sunX - ux, hy = sunY - uy, hl = Math.hypot(hx, hy) || 1;
+  const sp = Math.max(0, (nx * hx + ny * hy) / hl), sp2 = sp * sp, sp4 = sp2 * sp2, sp8 = sp4 * sp4;
+  const spec = sp8 * sp8 * sp8 * sp4 * 0.42;           // sp^28
+  const k = 0.09 + 0.62 * diff + 0.40 * headlamp;
+  const f = Math.exp(-d / FOG);
+  outR = (r * k + spec) * f + FOG_RGB[0] * (1 - f);
+  outG = (g * k + spec) * f + FOG_RGB[1] * (1 - f);
+  outB = (b * k + spec) * f + FOG_RGB[2] * (1 - f);
+}
+
+// what the eye sees at time t, added into acc
+function look(t) {
+  placeEye(t);
+  const ex = eye.x, ey = eye.y, cp = Math.cos(eye.psi), sp = Math.sin(eye.psi);
+  const sunA = 0.6 + 0.021 * t;
+  sunX = Math.cos(sunA); sunY = Math.sin(sunA);
+  const ee = ex * ex + ey * ey - ROOM * ROOM, toIndex = WALL_N / TAU;
+
+  for (let i = 0; i < W2; i++) {                       // the wall of the room, behind everything
+    const ux = cp * CT[i] - sp * ST[i], uy = sp * CT[i] + cp * ST[i];
+    UX[i] = ux; UY[i] = uy;
+    const bq = ex * ux + ey * uy, d = -bq + Math.sqrt(bq * bq - ee);
+    const hx = ex + d * ux, hy = ey + d * uy;
+    let w = ((Math.atan2(hy, hx) + Math.PI) * toIndex) | 0;
+    if (w >= WALL_N) w = WALL_N - 1;
+    w *= 3;
+    const f = Math.exp(-d / FOG), k = (0.5 + 0.5 * Math.max(0, (hx * ux + hy * uy) / ROOM)) * f, g = 1 - f;
+    zb[i] = d;
+    cr[i] = WALL[w] * k + FOG_RGB[0] * g;
+    cg[i] = WALL[w + 1] * k + FOG_RGB[1] * g;
+    cb[i] = WALL[w + 2] * k + FOG_RGB[2] * g;
+  }
+
+  for (const o of bodies) {
+    place(o, t);
+    const dx = o.x - ex, dy = o.y - ey, dist = Math.hypot(dx, dy);
+    if (dist <= o.R * 1.02) continue;
+    let rel = Math.atan2(dy, dx) - eye.psi;
+    rel -= TAU * Math.round(rel / TAU);
+    const half = Math.asin(o.R / dist);
+    const i0 = Math.max(0, Math.floor(((rel - half) / FOV + 0.5) * W2));
+    const i1 = Math.min(W2 - 1, Math.ceil(((rel + half) / FOV + 0.5) * W2));
+    if (i1 < i0) continue;
+    const spin = o.spin * t + o.sph;
+
+    if (!o.sides) {                                    // a disc
+      const cc = dist * dist - o.R * o.R, band = TAU / o.bands, A = o.colA, B = o.colB;
+      for (let i = i0; i <= i1; i++) {
+        const ux = UX[i], uy = UY[i], bq = dx * ux + dy * uy, disc = bq * bq - cc;
+        if (disc < 0) continue;
+        const d = bq - Math.sqrt(disc);
+        if (d <= 0 || d >= zb[i]) continue;
+        const nx = (d * ux - dx) / o.R, ny = (d * uy - dy) / o.R;
+        const c = (Math.floor((Math.atan2(ny, nx) - spin) / band) & 1) ? B : A;
+        shade(c[0], c[1], c[2], nx, ny, ux, uy, d);
+        zb[i] = d; cr[i] = outR; cg[i] = outG; cb[i] = outB;
+      }
+    } else {                                           // a convex polygon
+      const n = o.sides;
+      for (let k = 0; k <= n; k++) {
+        o.vx[k] = dx + o.R * Math.cos(spin + k * TAU / n);
+        o.vy[k] = dy + o.R * Math.sin(spin + k * TAU / n);
+      }
+      for (let i = i0; i <= i1; i++) {
+        const ux = UX[i], uy = UY[i];
+        let best = zb[i], face = -1;
+        for (let k = 0; k < n; k++) {
+          const ax = o.vx[k], ay = o.vy[k], sx = o.vx[k + 1] - ax, sy = o.vy[k + 1] - ay;
+          const den = ux * sy - uy * sx;
+          if (den > -1e-9) continue;                   // only faces turned toward the eye
+          const d = (ax * sy - ay * sx) / den, e = (ax * uy - ay * ux) / den;
+          if (d > 0 && d < best && e >= 0 && e <= 1) { best = d; face = k; }
+        }
+        if (face < 0) continue;
+        const sx = o.vx[face + 1] - o.vx[face], sy = o.vy[face + 1] - o.vy[face], sl = Math.hypot(sx, sy);
+        const c = (face & 1) ? o.colB : o.colA;
+        shade(c[0], c[1], c[2], sy / sl, -sx / sl, ux, uy, best);
+        zb[i] = best; cr[i] = outR; cg[i] = outG; cb[i] = outB;
+      }
+    }
+  }
+  for (let i = 0, j = 0; i < W2; i++, j += 3) { acc[j] += cr[i]; acc[j + 1] += cg[i]; acc[j + 2] += cb[i]; }
+}
+
+function weaveRow(dtRow) {
+  acc.fill(0);
+  look(simT);
+  look(simT + dtRow / 2);                              // two instants per row: smooth edges in time too
+  simT += dtRow;
+  for (let x = 0, j = 0, o = 0; x < W; x++, j += 6, o += 4) {
+    const r = (acc[j] + acc[j + 3]) * 0.25, g = (acc[j + 1] + acc[j + 4]) * 0.25, b = (acc[j + 2] + acc[j + 5]) * 0.25;
+    rowBytes[o] = GAMMA[r >= 1 ? 4096 : (r * 4096) | 0];
+    rowBytes[o + 1] = GAMMA[g >= 1 ? 4096 : (g * 4096) | 0];
+    rowBytes[o + 2] = GAMMA[b >= 1 ? 4096 : (b * 4096) | 0];
+    rowBytes[o + 3] = 255;
+  }
+  head = (head - 1 + H) % H;                           // the newest row overwrites the oldest
+  cloth.set(rowBytes, head * W * 4);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, head, W, 1, gl.RGBA, gl.UNSIGNED_BYTE, rowBytes);
+}
+
+function step(dt) {
+  const rate = 60 * S.dpr;                             // rows per second: one CSS pixel per 1/60 s
+  rowDebt += dt * rate * (woven < H ? 3 : 1);          // the first screenful unrolls in time-lapse
+  let n = Math.min(5, Math.floor(rowDebt));
+  rowDebt -= Math.floor(rowDebt);
+  woven += n;
+  while (n-- > 0) weaveRow(1 / rate);
+}
+
+/* ---------- the map of the flat world ---------- */
+let map = null, mctx = null, showMap = !Kit.embed;
+if (!Kit.embed) {
+  map = document.createElement('canvas');
+  map.id = 'map';
+  document.body.appendChild(map);
+  mctx = map.getContext('2d');
+}
+Kit.key('m', () => { showMap = !showMap; if (map) map.style.display = showMap ? '' : 'none'; });
+const css = (c) => `rgb(${GAMMA[Math.min(4096, c[0] * 4096 | 0)]},${GAMMA[Math.min(4096, c[1] * 4096 | 0)]},${GAMMA[Math.min(4096, c[2] * 4096 | 0)]})`;
+
+function drawMap() {
+  const r = devicePixelRatio || 1, size = Math.round(map.clientWidth * r);
+  if (map.width !== size) { map.width = size; map.height = size; }
+  const c = mctx, rad = size / 2 - 7 * r, k = rad / ROOM;
+  placeEye(simT);
+  for (const o of bodies) place(o, simT);
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, size, size);
+  c.translate(size / 2, size / 2);
+  c.fillStyle = 'rgba(4, 6, 14, 0.80)';
+  c.beginPath(); c.arc(0, 0, rad + 6 * r, 0, TAU); c.fill();
+  c.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+  c.lineWidth = r;
+  c.beginPath(); c.arc(0, 0, rad, 0, TAU); c.stroke();
+  c.scale(k, k);                                       // same handedness as the cloth: right is right
+  c.save();                                            // what the eye can see
+  c.beginPath(); c.arc(0, 0, ROOM, 0, TAU); c.clip();
+  c.fillStyle = 'rgba(255, 255, 255, 0.13)';
+  c.beginPath();
+  c.moveTo(eye.x, eye.y);
+  c.arc(eye.x, eye.y, ROOM * 2, eye.psi - FOV / 2, eye.psi + FOV / 2);
+  c.closePath();
+  c.fill();
+  c.restore();
+  for (const o of bodies) {
+    c.fillStyle = css(o.colA);
+    c.beginPath();
+    if (!o.sides) c.arc(o.x, o.y, o.R, 0, TAU);
+    else {
+      const spin = o.spin * simT + o.sph;
+      for (let j = 0; j < o.sides; j++) c.lineTo(o.x + o.R * Math.cos(spin + j * TAU / o.sides), o.y + o.R * Math.sin(spin + j * TAU / o.sides));
+      c.closePath();
+    }
+    c.fill();
+  }
+  c.fillStyle = '#fff';
+  c.beginPath(); c.arc(eye.x, eye.y, 0.22, 0, TAU); c.fill();
+}
+
+function draw() {
+  gl.viewport(0, 0, W, H);
+  gl.uniform2f(uRes, W, H);
+  gl.uniform1f(uHead, head);
+  gl.uniform1f(uPx, Math.max(1, S.dpr));
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (map && showMap) drawMap();
+}
+
+makeWorld();
+build();
+S.onResize = build;
+Kit.caption({
+  title: 'Flatland Loom',
+  premise: 'An eye in a flat world sees a single line. Weave every line it has ever seen into a cloth — ' +
+           'now at the top, the past hanging below — and its flat neighbours turn into tubes, helices and twisted ribbons.',
+  keys: 'M map',
+});
+Kit.run({ step, draw });
+</script>
+</body>
+</html>

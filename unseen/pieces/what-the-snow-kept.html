@@ -1,0 +1,1367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What the Snow Kept</title>
+<style>
+  .sn-name { position: fixed; z-index: 4; padding: 1px 6px 2px; border-radius: 2px; pointer-events: none; transform: translate(-50%, -160%);
+    font: 11px ui-monospace, Consolas, monospace; letter-spacing: .03em; color: #14202c; background: rgba(255, 255, 255, .78); white-space: nowrap; }
+</style>
+</head>
+<body>
+<script src="../lib/kit.js"></script>
+<script>
+'use strict';
+/*
+  WHAT THE SNOW KEPT
+
+  Premise: a field of snow and one night. The animals are never shown. Only where each
+  foot came down, and the sound of it. At dawn the whole night can be read. Then it snows.
+
+  What is true: the animals, their gaits and the patterns their feet leave.
+    - a wood mouse bounds: four tiny prints in a block, and its tail draws a line from one
+      bound to the next (it is mice that drag their tails; a vole's is too short to)
+    - a hare puts its two small forefeet down one behind the other and swings its big hind
+      feet past them, so the hind prints lie side by side AHEAD of the fore prints; the
+      faster it goes the further apart the groups are
+    - a fox trots in a single line, each hind foot landing in the print of the forefoot,
+      and bounds in fours when it runs; to catch a mouse under the snow it listens, leaps
+      and comes down on both forefeet with its nose
+    - a squirrel bounds from tree to tree in neat blocks of four, and only by daylight
+    - a deer walks, dragging its toes
+    - an owl makes no sound and leaves no trail: only a pit where it hit, a fan of feather
+      marks either side, and the end of someone else's trail
+  The distances between prints are life size (see GAIT; sn-tune.js mode=gaits measures
+  what is actually pressed). The prints themselves are drawn 1.4 to 2 times life size
+  (GAIT.big), or from this height they could not be read.
+
+  What is invented: showing nothing but the traces; a night of three minutes; how often
+  things happen; that the snow comes every morning. A director (see `direct`) decides
+  who is sent out and when, so that a print is being made about two thirds of the time
+  and something decisive (a strike, a pounce, a chase) comes every fifty seconds or so.
+  What each animal then does follows from the others: the fox crosses a fresh trail and
+  turns to follow it, the hare sits tight until the fox is close and bolts, the mouse
+  that was in the open is the one the owl took.
+
+  How it is drawn:
+    - the snow that was there before anyone walked on it (drifts, the wells round the
+      trees) is worked out once and kept as slopes
+    - every print is pressed into a second picture of heights: a hollow, and the little
+      rim of snow it pushed up. New prints only ever deepen it. Falling snow fills it
+      again, slowly all night and completely in the snowfall that ends each morning
+    - each frame the whole surface is lit again from wherever the moon or the sun is,
+      using nothing but those slopes. Trees, grass and their long shadows are laid over
+      it; the shadows are each thing's own outline laid along the ground
+
+  click     a twig snaps where you click. Whoever is near freezes or bolts, and it shows
+            in their trail.
+  A         sound. Every footfall is a small crunch, pitched by the weight behind it, so
+            each animal has its own rhythm. The owl is silent until it lands.
+  ?names    labels every trail with the animal that made it, to check the gaits.
+  ?t=120    start that many seconds into the cycle (night 190 s, dawn 52 s, snowfall 22 s).
+  ?bytes    keep the heights in bytes, as on a card that cannot draw into half-floats.
+
+  The numbers in PACE were tuned by running the block marked <sim> with no picture
+  (sn-tune.js): over 40 nights on each of three seeds a print was being made 62-64% of
+  the animals' hours, decisive events came a median of 50 s apart (never under 30), and
+  there were never more than two animals out at once.
+*/
+
+const S = Kit.stage({ gl: true, maxDpr: 1.5 });
+const gl = S.gl;
+const NAMES = Kit.query.has('names');
+// which part of the snow the picture shows: always the middle of it, as tall as the snow is (less, if the window is very wide)
+const view = {
+  rect() {
+    const ax = S.w / S.h, h = Math.min(WORLD.h, WORLD.w / ax), w = h * ax;
+    return { x0: (WORLD.w - w) / 2, y0: (WORLD.h - h) / 2, x1: (WORLD.w + w) / 2, y1: (WORLD.h + h) / 2 };
+  },
+};
+const prints = [], heard = [], puffs = [], marks = [];
+const hooks = {                                    // what the picture and the sound do with what happens below
+  print(p) { prints.push(p); },
+  sound(e) { heard.push(e); },
+  puff(x, y, n) { puffs.push({ x, y, n }); },
+  note(what, x, y) { marks.push({ what, x, y }); },
+};
+
+/* <sim> : the animals, their gaits and the order of the night. Nothing in here draws or makes a sound, so it can be run alone. */
+const TAU = Math.PI * 2;
+const WORLD = { w: 16, h: 6.75 };                     // metres of snow that exist
+const NIGHT = 190, DAWN = 52, SNOW = 22, HUSH = 6, CYCLE = NIGHT + DAWN + SNOW + HUSH;      // seconds
+const K = { PAD: 0, PAW: 1, LONG: 2, CLOVEN: 3, GROOVE: 4, FAN: 5, PIT: 6, RIDGE: 7, TRAMPLE: 8, TWIG: 9 };   // shapes a print can be
+const wrap = (a) => { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; };
+const hyp = (x, y) => Math.sqrt(x * x + y * y);
+const { clamp, lerp, range } = Kit;
+
+// One bound (or one step) of each animal at life size, in metres. u is forward and v to the left, measured from
+// where the leading hind foot comes down; `before` is how long before that moment the foot lands. The last foot
+// in each list is that leading one. Prints are drawn `big` times life size; the spacing between them is not scaled.
+const foot = (u, v, before, len, wid, deep, k, snd) => ({ u, v, before, len, wid, deep, k, snd });
+const GAIT = {
+  mouse: { big: 2, tail: true, pitch: (v) => 0.06 + 0.05 * v, feet: [
+    foot(-0.024, 0.010, 0.028, 0.009, 0.007, 0.20, K.PAD, 'mouse'), foot(-0.024, -0.010, 0.028, 0.009, 0.007, 0.20, K.PAD, ''),
+    foot(0, -0.018, 0, 0.012, 0.008, 0.26, K.PAD, ''), foot(0, 0.018, 0, 0.012, 0.008, 0.26, K.PAD, 'mouse')] },
+  squirrel: { big: 1.7, pitch: (v) => 0.22 + 0.17 * v, feet: [
+    foot(-0.055, 0.027, 0.045, 0.030, 0.022, 0.36, K.PAD, 'sqF'), foot(-0.055, -0.027, 0.045, 0.030, 0.022, 0.36, K.PAD, ''),
+    foot(0, -0.050, 0, 0.052, 0.026, 0.46, K.LONG, ''), foot(0, 0.050, 0, 0.052, 0.026, 0.46, K.LONG, 'sqH')] },
+  hare: { big: 1.4, pitch: (v) => clamp(0.38 + 0.27 * v, 0.5, 2.9), stretch: (v) => 1 + 0.09 * v, feet: [
+    foot(-0.31, -0.014, 0.115, 0.050, 0.040, 0.62, K.PAD, 'hareF'), foot(-0.20, 0.014, 0.075, 0.050, 0.040, 0.62, K.PAD, 'hareF'),
+    foot(-0.03, -0.085, 0.012, 0.130, 0.062, 0.90, K.LONG, ''), foot(0, 0.085, 0, 0.130, 0.062, 0.90, K.LONG, 'hareH')] },
+  fox: { big: 1.6, walk: true, pitch: (v) => 0.26 + 0.05 * v, half: (v) => Math.max(0.02, 0.045 - 0.008 * v),
+    feet: [foot(0, 0, 0, 0.052, 0.042, 0.70, K.PAW, 'fox')] },
+  foxrun: { big: 1.6, pitch: (v) => 0.5 + 0.2 * v, feet: [
+    foot(-0.62, 0.035, 0.16, 0.052, 0.042, 0.80, K.PAW, 'fox'), foot(-0.40, -0.035, 0.12, 0.052, 0.042, 0.80, K.PAW, 'fox'),
+    foot(-0.16, 0.040, 0.05, 0.050, 0.040, 0.85, K.PAW, 'fox'), foot(0, -0.040, 0, 0.050, 0.040, 0.85, K.PAW, 'fox')] },
+  deer: { big: 1.4, walk: true, drag: 0.2, pitch: (v) => 0.34 + 0.12 * v, half: () => 0.065,
+    feet: [foot(0, 0, 0, 0.055, 0.042, 1.15, K.CLOVEN, 'deer')] },
+  deerrun: { big: 1.4, pitch: (v) => 1.2 + 0.3 * v, feet: [
+    foot(-0.62, 0.05, 0.13, 0.055, 0.042, 1.25, K.CLOVEN, 'deer'), foot(-0.46, -0.05, 0.10, 0.055, 0.042, 1.25, K.CLOVEN, 'deer'),
+    foot(-0.07, 0.07, 0.02, 0.055, 0.042, 1.25, K.CLOVEN, ''), foot(0, -0.07, 0, 0.055, 0.042, 1.25, K.CLOVEN, 'deer')] },
+};
+// how each one moves: how fast it can turn (rad/s), how quickly it changes speed, how much it wanders off its line and how often
+const BODY = {
+  mouse: { turn: 10, acc: 30, wander: 0.35, wf: 5 }, squirrel: { turn: 7, acc: 14, wander: 0.12, wf: 2.5 },
+  hare: { turn: 5, acc: 9, wander: 0.14, wf: 1.2 }, fox: { turn: 3.2, acc: 5, wander: 0.28, wf: 0.8 }, deer: { turn: 2, acc: 3, wander: 0.1, wf: 0.5 },
+};
+// the order of the night. `busy` is the share of the time in which a print is being made; `quiet` the pause before the
+// next animal is sent; `between` the wait the director aims for from one decisive event (strike, pounce, chase) to the next
+const PACE = { busy: 0.65, quiet: [3, 9], between: [40, 70] };
+
+/* ---- what stands in the snow ---- */
+const land = (function () {
+  const trunks = [], tufts = [], shrubs = [], stalks = [], far = [], holes = [], solid = [];
+  const spots = [[3.0, 5.4, 0.9, 2.5], [10.3, 12.9, 3.9, 5.7], [6.6, 9.4, 0.55, 1.5], [5.2, 8.6, 5.2, 6.15]];
+  for (const i of [0, 1, Kit.rand() < 0.5 ? 2 : 3]) {
+    trunks.push({ x: range(spots[i][0], spots[i][1]), y: range(spots[i][2], spots[i][3]), r: range(0.15, 0.25), tall: range(7, 9.5), cell: trunks.length });
+  }
+  const clear = (x, y, d) => !trunks.some((t) => hyp(t.x - x, t.y - y) < d + t.r) && !tufts.some((t) => hyp(t.x - x, t.y - y) < d) &&
+    !shrubs.some((t) => hyp(t.x - x, t.y - y) < d);
+  // a fallen log, somewhere it does not lie across a tree
+  let log = null;
+  for (let n = 0; n < 60 && !log; n++) {
+    const x = range(4.5, 11.5), y = range(1.4, 5.4), a = range(-0.6, 0.6) + (Kit.rand() < 0.5 ? 0 : Math.PI), half = range(1.0, 1.3);
+    if (trunks.every((t) => hyp(t.x - x, t.y - y) > half + 0.9)) log = { x, y, a, half, r: 0.14 };
+  }
+  for (let n = 0; n < 400 && shrubs.length < 2; n++) {
+    const x = range(3.2, 12.8), y = range(1.0, 5.75);
+    if (clear(x, y, 2.2) && hyp(log.x - x, log.y - y) > log.half + 0.9) shrubs.push({ x, y, r: range(0.4, 0.55) });
+  }
+  for (let n = 0; n < 900 && tufts.length < 9; n++) {
+    const x = range(2.5, 13.5), y = range(0.6, 6.15);
+    if (clear(x, y, 1.25) && hyp(log.x - x, log.y - y) > log.half + 0.5) tufts.push({ x, y, r: range(0.2, 0.32), stir: -99 });
+  }
+  for (let n = 0; n < 42; n++) stalks.push({ x: range(0.3, WORLD.w - 0.3), y: range(0.2, WORLD.h - 0.2), tall: range(0.22, 0.6) });
+  // trees that stand outside the picture and are only ever seen as shadows
+  for (let n = 0; n < 4; n++) far.push({ x: range(0.5, 15.5), y: range(-9, -2.2), r: 0, tall: range(7.5, 11), cell: n % 3 });
+  for (let n = 0; n < 4; n++) far.push({ x: range(17.5, 34), y: range(-1, 8), r: 0, tall: range(8, 12), cell: (n + 1) % 3 });
+  // where a mouse can vanish: under each tuft, and at both ends of the log
+  for (const t of tufts) { const a = range(0, TAU); holes.push({ x: t.x + Math.cos(a) * t.r * 0.6, y: t.y + Math.sin(a) * t.r * 0.6, tuft: t }); }
+  for (const s of [-1, 1]) holes.push({ x: log.x + Math.cos(log.a) * (log.half + 0.04) * s, y: log.y + Math.sin(log.a) * (log.half + 0.04) * s, tuft: null });
+  // what cannot be walked through
+  for (const t of trunks) solid.push({ x: t.x, y: t.y, r: t.r, of: t });
+  for (const s of shrubs) solid.push({ x: s.x, y: s.y, r: 0.16, of: s });
+  for (let u = -log.half; u <= log.half + 1e-6; u += 0.22) solid.push({ x: log.x + Math.cos(log.a) * u, y: log.y + Math.sin(log.a) * u, r: log.r, of: log });
+  return { trunks, tufts, shrubs, stalks, far, holes, solid, log };
+})();
+
+/* ---- time ---- */
+let simT = 0, fill = 0;                                // fill: how much new snow has settled into every hollow so far
+const animals = [], trails = [], timers = [];
+const tally = { born: {}, stamps: 0, decisive: [], writing: 0, time: 0, most: 0, snaps: 0 };
+function phaseAt(t) {
+  let u = t % CYCLE;
+  if (u < 0) u += CYCLE;
+  const n = Math.floor(t / CYCLE);
+  if (u < NIGHT) return { name: 'night', u: u / NIGHT, n };
+  u -= NIGHT;
+  if (u < DAWN) return { name: 'dawn', u: u / DAWN, n };
+  u -= DAWN;
+  if (u < SNOW) return { name: 'snow', u: u / SNOW, n };
+  return { name: 'hush', u: (u - SNOW) / HUSH, n };
+}
+const after = (delay, fn) => timers.push({ t: simT + delay, fn });
+
+/* ---- prints ---- */
+function stamp(x, y, ang, len, wid, deep, k) {         // len and wid are the full size of the mark, in metres
+  hooks.print({ x, y, c: Math.cos(ang), s: Math.sin(ang), a: len / 2, b: wid / 2, d: deep, k, f0: fill });
+  dir.stamped = simT; tally.stamps++;
+}
+const LEAD = 0.18;                                     // a landing is planned this long ahead, so that its sound can be placed exactly
+function useGait(a, name) {
+  if (a.gait === GAIT[name]) return;
+  a.gait = GAIT[name];
+  a.sNext = a.s + a.gait.pitch(Math.max(a.v, 0.5)) * 0.5;
+}
+// plan the footfalls that are due within the next LEAD seconds
+function tread(a, dt) {
+  const g = a.gait;
+  a.s += a.v * dt;
+  if (a.v < 0.08) return;
+  for (let guard = 0; a.s + a.v * LEAD >= a.sNext && guard < 8; guard++) {
+    const when = simT + Math.max(0, (a.sNext - a.s) / a.v), long = g.stretch ? g.stretch(a.v) : 1;
+    const quick = clamp(1.25 - 0.05 * a.v, 0.6, 1.1);            // the faster the bound, the closer together in time its feet come down
+    a.left = -a.left;
+    for (let i = 0; i < g.feet.length; i++) {
+      const f = g.feet[i], before = f.before * quick;
+      a.pending.push({ t: when - before, fwd: a.v * before + f.u * long, side: g.walk ? a.left * g.half(a.v) : f.v, f, big: g.big,
+        lead: i === g.feet.length - 1, tail: g.tail, drag: g.drag || 0 });
+      if (f.snd) hooks.sound({ t: when - before, x: a.x, snd: f.snd, v: a.v });
+    }
+    a.sNext += g.pitch(a.v);
+  }
+}
+// press the prints whose moment has come, wherever the animal now is
+function footfalls(a) {
+  if (!a.pending.length) return;
+  const c = Math.cos(a.hd), s = Math.sin(a.hd);
+  for (let i = 0; i < a.pending.length; i++) {
+    const p = a.pending[i];
+    if (p.t > simT) continue;
+    const f = p.f, bx = a.x + c * p.fwd, by = a.y + s * p.fwd, x = bx - s * p.side, y = by + c * p.side;
+    stamp(x, y, a.hd, f.len * p.big, f.wid * p.big, f.deep * (a.v > 5 ? 1.15 : 1), f.k);
+    if (p.drag) stamp(x - c * (p.drag * 0.5 + 0.03), y - s * (p.drag * 0.5 + 0.03), a.hd, p.drag, 0.03, 0.34, K.GROOVE);    // a deer's dragged toe
+    if (p.lead) {
+      if (p.tail && a.last) {                                    // the tail's line from the last bound to this one
+        const dx = bx - a.last.x, dy = by - a.last.y, d = hyp(dx, dy);
+        if (d > 0.05 && d < 0.3) stamp(a.last.x + dx * 0.42, a.last.y + dy * 0.42, Math.atan2(dy, dx), d * 0.6, 0.012, 0.11, K.GROOVE);
+      }
+      a.last = { x: bx, y: by };
+      if (a.v > 5) hooks.puff(bx, by, 3);
+    }
+    a.pending.splice(i--, 1);
+  }
+}
+
+/* ---- bodies ---- */
+function born(kind, x, y, hd) {
+  const b = BODY[kind];
+  const a = { kind, x, y, hd, v: 0, vWant: 0, s: 0, sNext: 0.05, gait: GAIT[kind], left: 1, st: '', until: 0, gx: x, gy: y, route: [], ri: 0, alive: true,
+    pending: [], last: null, wig: range(0, TAU), born: simT, ignore: null, quiet: false, leaving: false, turn: b.turn, acc: b.acc, wander: b.wander, wf: b.wf,
+    trail: { kind, pts: [{ x, y, t: simT }], end: '', owner: null, sniffed: false } };
+  a.trail.owner = a;
+  animals.push(a); trails.push(a.trail);
+  if (trails.length > 90) trails.shift();
+  tally.born[kind] = (tally.born[kind] || 0) + 1;
+  return a;
+}
+function gone(a, how) { a.alive = false; a.pending.length = 0; a.trail.end = how; a.trail.owner = null; a.trail.pts.push({ x: a.x, y: a.y, t: simT }); }
+const head = (a, x, y, v) => { a.gx = x; a.gy = y; a.vWant = v; };
+const near = (a, r) => hyp(a.gx - a.x, a.gy - a.y) < r;
+const halt = (a) => { a.vWant = 0; a.v = 0; };                   // stops dead; whatever feet are already in the air still land
+const start = (a, v) => { a.vWant = v; if (a.v < 0.3) a.sNext = a.s + 0.03; };
+const outside = (a, m) => { const r = view.rect(); return a.x < r.x0 - m || a.x > r.x1 + m || a.y < r.y0 - m || a.y > r.y1 + m; };
+// a point just beyond the picture, on any side but `not`
+function edge(not) {
+  const r = view.rect(), m = 0.85;
+  let side = 0;
+  do { side = Math.floor(Kit.rand() * 4); } while (side === not);
+  if (side === 0) return { x: r.x0 - m, y: range(r.y0 + 0.8, r.y1 - 0.8), side };
+  if (side === 1) return { x: r.x1 + m, y: range(r.y0 + 0.8, r.y1 - 0.8), side };
+  if (side === 2) return { x: range(r.x0 + 1, r.x1 - 1), y: r.y0 - m, side };
+  return { x: range(r.x0 + 1, r.x1 - 1), y: r.y1 + m, side };
+}
+// the nearest way out of the picture from where it stands, leaning away from (x, y) if given
+function wayOut(a, x, y) {
+  const r = view.rect(), m = 1.2;
+  const c = [{ x: r.x0 - m, y: a.y }, { x: r.x1 + m, y: a.y }, { x: a.x, y: r.y0 - m }, { x: a.x, y: r.y1 + m }];
+  let best = c[0], bd = 1e9;
+  for (const p of c) {
+    let d = hyp(p.x - a.x, p.y - a.y);
+    if (x !== undefined && (p.x - a.x) * (x - a.x) + (p.y - a.y) * (y - a.y) > 0) d += 9;      // not towards what frightened it
+    if (d < bd) { bd = d; best = p; }
+  }
+  return best;
+}
+// turn towards where it is going, round whatever is in the way, and move
+function steer(a, dt) {
+  if (a.vWant === 0 && a.v < 0.02) return;
+  let dx = a.gx - a.x, dy = a.gy - a.y;
+  const d = hyp(dx, dy) || 1;
+  dx /= d; dy /= d;
+  for (const o of land.solid) {
+    if (o.of === a.ignore || hyp(o.x - a.gx, o.y - a.gy) < o.r + 0.4) continue;      // not what it is leaving, nor what it is making for
+    const ex = a.x - o.x, ey = a.y - o.y, e = hyp(ex, ey), reach = o.r + 0.32;
+    if (e < reach && e > 1e-4) { const k = (1 - e / reach) * 2.4; dx += ex / e * k; dy += ey / e * k; }
+  }
+  const want = Math.atan2(dy, dx) + Math.sin(simT * a.wf + a.wig) * a.wander * Math.min(1, d);
+  const turn = a.turn * dt * (d < 0.7 ? 1 + (0.7 - d) * 14 : 1);          // close to where it is going it turns as sharply as it must, or it could circle for ever
+  a.hd = wrap(a.hd + clamp(wrap(want - a.hd), -turn, turn));
+  a.v += (a.vWant - a.v) * Math.min(1, a.acc * dt);
+  a.x += Math.cos(a.hd) * a.v * dt; a.y += Math.sin(a.hd) * a.v * dt;
+}
+
+/* ---- the owl: no trail of its own, only the end of someone else's ---- */
+function strike(a, hit) {
+  const from = range(0, TAU), c = Math.cos(a.hd), s = Math.sin(a.hd);
+  const x = a.x + (hit ? 0 : -s * 0.15 + c * 0.05), y = a.y + (hit ? 0 : c * 0.15 + s * 0.05);
+  stamp(x, y, from, 0.18, 0.13, hit ? 1.3 : 1.0, K.PIT);                    // where the feet and the body went in
+  hooks.sound({ t: simT, x, snd: 'owl', v: 1 });
+  hooks.puff(x, y, 16);
+  for (const side of [1, -1]) {                                              // then a wing either side, as it brakes
+    const ang = from + side * (Math.PI / 2 + 0.22);
+    after(0.07, () => stamp(x + Math.cos(ang) * 0.31 + Math.cos(from) * 0.03, y + Math.sin(ang) * 0.31 + Math.sin(from) * 0.03, ang, 0.5, 0.44, 0.46, K.FAN));
+    after(0.55, () => stamp(x + Math.cos(from) * 0.42 + Math.cos(ang) * 0.36, y + Math.sin(from) * 0.42 + Math.sin(ang) * 0.36, ang + side * 0.25, 0.24, 0.16, 0.16, K.FAN));   // the first beat of leaving
+  }
+  hooks.sound({ t: simT + 0.07, x, snd: 'wings', v: 1 });
+  decisive(hit ? 'strike' : 'miss', x, y);
+  if (hit) gone(a, 'strike');
+  else { a.fate = 'safe'; a.pace = 1.7; a.vWant = 1.7; a.dash = 9; a.hd += (Kit.rand() < 0.5 ? 1 : -1) * 0.9; }
+}
+
+/* ---- minds: what each animal is doing, and what changes it ---- */
+const MIND = {
+  mouse(a, dt) {
+    if (a.st === 'wait') {
+      if (simT >= a.until) { a.st = 'run'; start(a, a.pace); a.dash = range(0.5, 1.3); }
+      return;
+    }
+    const left = hyp(a.home.x - a.x, a.home.y - a.y);
+    if (a.st === 'under') {                                // under the snow: a raised line where the roof of its tunnel is
+      if (a.s >= a.ridge) { a.ridge = a.s + 0.05; stamp(a.x, a.y, a.hd, 0.085, 0.045, 0.3, K.RIDGE); }
+      if (a.s >= a.upAt || left < 0.3) { a.st = 'run'; a.quiet = false; a.vWant = a.pace; a.sNext = a.s + 0.03; stamp(a.x, a.y, a.hd, 0.05, 0.045, 0.6, K.PIT); }
+      return;
+    }
+    if (left < 0.11) { if (a.home.tuft) a.home.tuft.stir = simT; gone(a, 'home'); return; }
+    if (a.fate !== 'safe' && a.s >= a.fateAt && left > 0.45) {
+      if (a.fate === 'tunnel') {
+        a.fate = 'safe'; a.st = 'under'; a.quiet = true; a.vWant = 0.55; a.upAt = a.s + range(0.5, 1.0); a.ridge = a.s + 0.04;
+        stamp(a.x, a.y, a.hd, 0.05, 0.045, 0.6, K.PIT);
+      } else if (simT - dir.decisive < 22 || simT < dir.hold) a.fate = 'safe';      // something else has just happened, or is about to: the owl lets this one go
+      else { strike(a, a.fate === 'strike'); if (!a.alive) return; }
+    }
+    a.dash -= dt;
+    if (a.dash <= 0 && left > 0.5) { a.st = 'wait'; halt(a); a.until = simT + range(0.25, 0.75); }
+  },
+
+  squirrel(a) {
+    if (a.st === 'sit') { if (simT >= a.until) { a.st = 'go'; start(a, a.pace); } return; }
+    const p = a.route[a.ri];
+    head(a, p.x, p.y, a.pace);
+    if (p.tree && hyp(p.x - a.x, p.y - a.y) < 1.4) a.ignore = p.tree;
+    if (!near(a, p.tree ? 0.14 : 0.2)) return;
+    if (p.tree) { gone(a, 'tree'); return; }
+    if (p.dig) {                                           // digs up something it buried in the autumn
+      stamp(a.x + Math.cos(a.hd) * 0.07, a.y + Math.sin(a.hd) * 0.07, a.hd, 0.075, 0.065, 0.75, K.PIT);
+      stamp(a.x - Math.cos(a.hd) * 0.05, a.y - Math.sin(a.hd) * 0.05, a.hd + 1, 0.2, 0.16, 0.2, K.TRAMPLE);
+      hooks.sound({ t: simT + 0.1, x: a.x, snd: 'scratch', v: 1 }); hooks.sound({ t: simT + 0.45, x: a.x, snd: 'scratch', v: 1 });
+    }
+    a.ri++; a.st = 'sit'; halt(a); a.until = simT + (p.dig ? range(1.3, 2.1) : range(0.4, 0.9));
+  },
+
+  hare(a, dt) {
+    if (a.st === 'sit') { if (simT >= a.until) { a.st = a.back; start(a, a.pace); a.sit = simT + range(2.5, 5.5); } return; }
+    if (a.st === 'nibble') {                               // shuffles round the bush: a short hop every second or so
+      if (simT >= a.until) { a.st = 'hop'; a.ri++; start(a, a.pace); a.sit = simT + range(3, 6); return; }
+      if (simT >= a.shuffle) {
+        const b = a.bush, ang = Math.atan2(a.y - b.y, a.x - b.x) + range(-0.9, 0.9), r = b.r + range(0.12, 0.3);
+        head(a, b.x + Math.cos(ang) * r, b.y + Math.sin(ang) * r, 0.7);
+        a.sNext = a.s + 0.03; a.shuffle = simT + range(1.3, 2.2); a.moving = simT + 0.45;
+        if (Kit.rand() < 0.5) hooks.sound({ t: simT + range(0.5, 0.9), x: a.x, snd: 'nip', v: 1 });
+      }
+      if (simT > a.moving) halt(a);
+      return;
+    }
+    const p = a.route[a.ri];
+    if (a.st === 'bolt') {
+      head(a, p.x, p.y, 8.5);
+      if (near(a, 1.5) && a.ri < a.route.length - 1) a.ri++;
+      return;
+    }
+    head(a, p.x, p.y, a.pace);
+    if (p.bush && near(a, 0.25)) {
+      a.st = 'nibble'; a.bush = p.bush; halt(a); a.until = simT + range(3.5, 6); a.shuffle = simT + 0.7; a.moving = 0;
+      stamp(a.x, a.y, a.hd, 0.42, 0.34, 0.16, K.TRAMPLE);
+      return;
+    }
+    if (!p.bush && simT >= a.sit && !outside(a, -0.9)) { a.back = 'hop'; a.st = 'sit'; halt(a); a.until = simT + range(0.5, 1.3); }   // sits up to look about
+  },
+
+  fox(a, dt) {
+    switch (a.st) {
+      case 'trot': {
+        const p = a.route[a.ri];
+        head(a, p.x, p.y, 2.1);
+        if (near(a, p.out ? 0.5 : 0.8)) {
+          if (p.out) break;
+          a.ri++;
+          if (p.tuft && a.pounces > 0 && simT - dir.decisive > 28 && Kit.rand() < (simT - p.tuft.stir < 70 ? 0.9 : a.keen * 0.45)) listen(a, p.tuft.x, p.tuft.y);
+          else { a.st = 'sniff'; halt(a); a.until = simT + range(0.6, 1.4); }
+          break;
+        }
+        a.nose -= dt;
+        if (a.nose <= 0 && a.follows < 2) {                // crossing a fresh trail, it turns to follow it
+          a.nose = 0.15;
+          const hit = scent(a);
+          if (hit) { a.st = 'follow'; a.on = hit; a.follows++; hit.tr.sniffed = true; a.followed = 0; }
+        }
+        break;
+      }
+      case 'follow': {                                     // nose down along someone else's line, at a walk
+        const tr = a.on.tr, last = tr.pts.length - 1, end = tr.pts[last];
+        while (a.on.i < last && hyp(tr.pts[a.on.i].x - a.x, tr.pts[a.on.i].y - a.y) < 0.4) a.on.i++;
+        const p = tr.pts[a.on.i];
+        head(a, p.x, p.y, 1.3);
+        a.followed += a.v * dt;
+        const toEnd = hyp(end.x - a.x, end.y - a.y);
+        if (tr.kind === 'mouse' && tr.end === 'home' && toEnd < 1.25 && a.pounces > 0 && simT - dir.decisive > 28) { listen(a, end.x, end.y); break; }
+        if (a.on.i >= last && toEnd < 0.45) {
+          if (tr.owner) break;                             // it has caught up with whoever made it: what happens next is in `meetings`
+          a.st = 'sniff'; halt(a); a.until = simT + (tr.end === 'strike' ? range(1.3, 2.0) : range(0.6, 1.2));
+          break;
+        }
+        if (a.followed > 9 || outside(a, -0.5)) a.st = 'trot';
+        break;
+      }
+      case 'sniff': if (simT >= a.until) { a.st = 'trot'; start(a, 2.1); } break;
+      case 'listen':                                       // stands quite still, head cocked at something under the snow
+        if (simT >= a.until && simT - dir.decisive < 8) { a.st = 'trot'; start(a, 2.1); break; }
+        if (simT >= a.until) {
+          const d = hyp(a.px - a.x, a.py - a.y) || 1, reach = clamp(d - 0.12, 0.7, 1.5);
+          a.st = 'leap'; a.quiet = true; a.hd = Math.atan2(a.py - a.y, a.px - a.x);
+          a.jump = { x0: a.x, y0: a.y, x1: a.x + (a.px - a.x) / d * reach, y1: a.y + (a.py - a.y) / d * reach, t0: simT, T: 0.42 };
+          hooks.sound({ t: simT, x: a.x, snd: 'spring', v: 1 });
+        }
+        break;
+      case 'leap': {                                       // up and over in an arc: nothing touches the snow until it lands
+        const j = a.jump, u = (simT - j.t0) / j.T;
+        a.x = lerp(j.x0, j.x1, Math.min(1, u)); a.y = lerp(j.y0, j.y1, Math.min(1, u));
+        if (u < 1) break;
+        const c = Math.cos(a.hd), s = Math.sin(a.hd), g = GAIT.fox.feet[0], big = GAIT.fox.big;
+        for (const side of [0.045, -0.045]) stamp(a.x - s * side, a.y + c * side, a.hd, g.len * big, g.wid * big, 1.25, K.PAW);     // both forefeet together, hard
+        stamp(a.x + c * 0.13, a.y + s * 0.13, a.hd, 0.075, 0.062, 1.2, K.PIT);                                                    // and its nose straight in
+        after(0.1, () => { for (const side of [0.05, -0.05]) stamp(a.x - c * 0.36 - s * side, a.y - s * 0.36 + c * side, a.hd, g.len * big, g.wid * big, 0.8, K.PAW); });
+        hooks.sound({ t: simT, x: a.x, snd: 'pounce', v: 1 }); hooks.sound({ t: simT + 0.06, x: a.x, snd: 'snout', v: 1 });
+        hooks.puff(a.x + c * 0.1, a.y + s * 0.1, 12);
+        decisive('pounce', a.x, a.y);
+        a.pounces--; a.quiet = false; a.st = 'dig'; halt(a); a.until = simT + range(1.1, 1.7);
+        after(0.55, () => { if (a.alive) { stamp(a.x + c * 0.1, a.y + s * 0.1, a.hd + 0.6, 0.3, 0.24, 0.24, K.TRAMPLE); hooks.sound({ t: simT, x: a.x, snd: 'scratch', v: 1 }); } });
+        break;
+      }
+      case 'dig': if (simT >= a.until) { a.st = 'trot'; start(a, 2.1); a.sNext = a.s + 0.2; } break;
+      case 'chase': {
+        const h = a.prey;
+        if (h && h.alive) head(a, h.x, h.y, 6.5);
+        if (simT >= a.until || !h || !h.alive || hyp(h.x - a.x, h.y - a.y) > 9) { a.st = 'cool'; a.vWant = 1.2; a.until = simT + 1.1; }
+        break;
+      }
+      case 'cool':                                         // gives it up: slows, stands looking after it, goes back to its rounds
+        if (simT >= a.until) {
+          if (a.gait !== GAIT.fox) { useGait(a, 'fox'); halt(a); a.until = simT + range(0.7, 1.2); }
+          else { a.st = 'trot'; a.ri = a.route.length - 1; start(a, 2.1); }
+        }
+        break;
+      case 'freeze':
+        if (simT >= a.until) { const p = wayOut(a, a.fx, a.fy); a.route = [{ x: p.x, y: p.y, out: true }]; a.ri = 0; a.st = 'flee'; useGait(a, 'foxrun'); start(a, 6); }
+        break;
+      case 'flee': { const p = a.route[0]; head(a, p.x, p.y, 6); break; }
+    }
+  },
+
+  deer(a) {
+    if (a.st === 'browse') { if (simT >= a.until) { a.st = 'walk'; a.ri++; start(a, 1.15); } return; }
+    const p = a.route[a.ri];
+    head(a, p.x, p.y, a.st === 'bound' ? 7 : 1.15);
+    if (a.st === 'walk' && p.bush && near(a, 0.5)) { a.st = 'browse'; halt(a); a.until = simT + range(3, 5); hooks.sound({ t: simT + 1.2, x: a.x, snd: 'nip', v: 1 }); }
+  },
+};
+// the freshest trail of something worth eating that passes within reach of the fox's nose
+function scent(a) {
+  let best = null, bd = 0.55;
+  for (const tr of trails) {
+    if (tr.sniffed || tr.kind === 'fox' || tr.kind === 'deer') continue;
+    const fresh = tr.kind === 'hare' ? 90 : 45;
+    for (let i = 0; i < tr.pts.length - 3; i++) {
+      const p = tr.pts[i];
+      if (simT - p.t > fresh) continue;
+      const d = hyp(p.x - a.x, p.y - a.y);
+      if (d < bd) { bd = d; best = { tr, i: i + 1 }; }
+    }
+  }
+  return best;
+}
+function listen(a, x, y) { a.st = 'listen'; halt(a); a.px = x; a.py = y; a.until = simT + range(1.1, 1.9); dir.hold = a.until + 1; }
+// a hare leaves at full stretch, away from (x, y), with one sharp turn on the way
+function bolt(a, x, y) {
+  const away = Math.atan2(a.y - y, a.x - x), jink = (Kit.rand() < 0.5 ? 1 : -1) * range(0.7, 1.1);
+  const p1 = { x: a.x + Math.cos(away + jink * 0.5) * 3.6, y: a.y + Math.sin(away + jink * 0.5) * 3.6 };
+  a.route = [p1, { x: p1.x + Math.cos(away - jink * 0.55) * 40, y: p1.y + Math.sin(away - jink * 0.55) * 40 }];
+  a.ri = 0; a.st = 'bolt'; a.acc = 16; a.turn = 9; a.wander = 0; a.leaving = true; start(a, 8.5);
+}
+function toTree(a) {                                       // a squirrel's answer to everything
+  let best = land.trunks[0], bd = 1e9;
+  for (const t of land.trunks) { const d = hyp(t.x - a.x, t.y - a.y); if (d < bd) { bd = d; best = t; } }
+  const ang = Math.atan2(a.y - best.y, a.x - best.x);
+  a.route = [{ x: best.x + Math.cos(ang) * (best.r + 0.05), y: best.y + Math.sin(ang) * (best.r + 0.05), tree: best }];
+  a.ri = 0; a.st = 'go'; a.pace = 4.3; start(a, 4.3);
+}
+function scare(a, x, y) {
+  if (a.kind === 'hare') { if (a.st !== 'bolt') bolt(a, x, y); }
+  else if (a.kind === 'mouse') { if (a.st !== 'under') { a.st = 'run'; a.pace = 1.7; a.dash = 9; a.fate = 'safe'; start(a, 1.7); } }
+  else if (a.kind === 'squirrel') toTree(a);
+  else if (a.kind === 'fox') { if (a.st !== 'leap' && a.st !== 'flee') { a.st = 'freeze'; halt(a); a.until = simT + range(0.7, 1.2); a.fx = x; a.fy = y; a.leaving = true; } }
+  else if (a.kind === 'deer' && a.st !== 'bound') { const p = wayOut(a, x, y); a.route = [{ x: p.x, y: p.y }]; a.ri = 0; a.st = 'bound'; a.acc = 8; a.leaving = true; useGait(a, 'deerrun'); start(a, 7); }
+}
+// the snow is starting: the big animals walk off the page, the small ones go to ground
+function takeCover(a) {
+  if (a.kind === 'mouse' || a.kind === 'squirrel') { scare(a, a.x, a.y); return; }
+  if (a.st === 'leap' || a.st === 'bolt' || a.st === 'flee' || a.st === 'bound') return;
+  const p = wayOut(a);
+  a.route = [{ x: p.x, y: p.y, out: true }]; a.ri = 0; a.leaving = true; a.quiet = false;
+  a.st = a.kind === 'hare' ? 'hop' : a.kind === 'fox' ? 'trot' : 'walk';
+  if (a.kind === 'fox') useGait(a, 'fox');
+  if (a.kind === 'hare') { a.pace = 1.6; a.sit = simT + 99; }
+  start(a, a.kind === 'deer' ? 1.15 : a.kind === 'fox' ? 2.1 : 1.6);
+}
+// who has noticed whom
+function meetings() {
+  for (const f of animals) {
+    if (!f.alive || f.kind !== 'fox') continue;
+    for (const a of animals) {
+      if (!a.alive || a === f) continue;
+      const d = hyp(a.x - f.x, a.y - f.y);
+      if (a.kind === 'hare' && a.st !== 'bolt' && d < 3.2) {
+        bolt(a, f.x, f.y);
+        if (f.st === 'trot' || f.st === 'follow' || f.st === 'sniff') {          // the fox goes after it for a few bounds, and loses
+          f.st = 'chase'; f.prey = a; f.until = simT + range(1.2, 1.9); useGait(f, 'foxrun'); start(f, 6.5);
+          decisive('chase', f.x, f.y);
+        }
+      } else if (a.kind === 'squirrel' && d < 3.2 && a.pace < 4) toTree(a);
+      else if (a.kind === 'mouse' && d < 1.3 && a.st !== 'under' && a.pace < 1.6) { a.st = 'run'; a.pace = 1.7; a.dash = 9; a.fate = 'safe'; start(a, 1.7); }
+    }
+  }
+}
+// a twig snaps (the visitor's click)
+function snap(x, y) {
+  stamp(x, y, range(0, TAU), 0.2, 0.11, 0.3, K.TWIG);
+  hooks.sound({ t: simT, x, snd: 'snap', v: 1 });
+  hooks.puff(x, y, 5);
+  for (const a of animals) if (a.alive && hyp(a.x - x, a.y - y) < 7) scare(a, x, y);
+  tally.snaps++;
+}
+
+/* ---- sending them out ---- */
+function sendMouse(fate) {
+  const r = view.rect(), on = land.holes.filter((h) => h.x > r.x0 + 0.3 && h.x < r.x1 - 0.3 && h.y > r.y0 + 0.2 && h.y < r.y1 - 0.2);
+  if (on.length < 2) return null;
+  const from = Kit.pick(on), to = on.filter((h) => h !== from && hyp(h.x - from.x, h.y - from.y) > 0.9 && hyp(h.x - from.x, h.y - from.y) < 4.6);
+  if (!to.length) return null;
+  const home = Kit.pick(to), a = born('mouse', from.x, from.y, Math.atan2(home.y - from.y, home.x - from.x));
+  if (from.tuft) from.tuft.stir = simT;
+  a.home = home; a.fate = fate; a.fateAt = hyp(home.x - from.x, home.y - from.y) * range(0.38, 0.68);
+  a.st = 'run'; a.pace = 0.9; a.dash = range(0.5, 1.2); a.v = 0.9;
+  head(a, home.x, home.y, 0.9);
+  return a;
+}
+function sendSquirrel() {
+  const from = Kit.pick(land.trunks), to = Kit.pick(land.trunks.filter((t) => t !== from));
+  const ang = Math.atan2(to.y - from.y, to.x - from.x);
+  const a = born('squirrel', from.x + Math.cos(ang) * (from.r + 0.06), from.y + Math.sin(ang) * (from.r + 0.06), ang);
+  a.ignore = from; a.pace = range(2.6, 3.3); a.st = 'go'; a.v = a.pace;
+  if (Kit.rand() < 0.6) {                                   // by way of something it buried
+    const u = range(0.3, 0.7), off = range(-1.3, 1.3);
+    a.route.push({ x: clamp(lerp(from.x, to.x, u) - Math.sin(ang) * off, 0.5, WORLD.w - 0.5), y: clamp(lerp(from.y, to.y, u) + Math.cos(ang) * off, 0.4, WORLD.h - 0.4), dig: Kit.rand() < 0.7 });
+  }
+  a.route.push({ x: to.x - Math.cos(ang) * (to.r + 0.05), y: to.y - Math.sin(ang) * (to.r + 0.05), tree: to });
+  return a;
+}
+function sendHare() {
+  const e1 = edge(-1), e2 = edge(e1.side), bush = Kit.pick(land.shrubs);
+  const ang = Math.atan2(e1.y - bush.y, e1.x - bush.x);
+  const a = born('hare', e1.x, e1.y, ang + Math.PI);
+  a.pace = range(1.1, 1.4); a.st = 'hop'; a.v = a.pace; a.sit = simT + range(2.2, 4.5); a.leaving = true;
+  a.route = [{ x: bush.x + Math.cos(ang) * (bush.r + 0.22), y: bush.y + Math.sin(ang) * (bush.r + 0.22), bush }, { x: e2.x, y: e2.y }];
+  return a;
+}
+function sendFox(aim, prey) {
+  // if there is something to find, it comes in across that something's trail, but not so close that it is seen at once
+  let e1 = edge(-1);
+  if (aim) {
+    let best = -1e9;
+    for (let n = 0; n < 24; n++) {
+      const e = edge(-1), score = Math.min(hyp(e.x - prey.x, e.y - prey.y), 8) * 2 - hyp(e.x - aim.x, e.y - aim.y);
+      if (score > best) { best = score; e1 = e; }
+    }
+  }
+  const e2 = edge(e1.side), a = born('fox', e1.x, e1.y, 0);
+  const r = view.rect(), seen = land.tufts.filter((t) => t.x > r.x0 + 0.6 && t.x < r.x1 - 0.6 && t.y > r.y0 + 0.5 && t.y < r.y1 - 0.5);
+  seen.sort((p, q) => q.stir - p.stir + range(-25, 25));
+  if (aim) a.route.push({ x: aim.x, y: aim.y });
+  for (const t of seen.slice(0, aim ? 1 : 2 + (Kit.rand() < 0.4 ? 1 : 0))) {
+    const ang = Math.atan2(a.y - t.y, a.x - t.x) + range(-0.5, 0.5);
+    a.route.push({ x: t.x + Math.cos(ang) * 1.25, y: t.y + Math.sin(ang) * 1.25, tuft: t });
+  }
+  a.route.push({ x: e2.x, y: e2.y, out: true });
+  a.hd = Math.atan2(a.route[0].y - a.y, a.route[0].x - a.x);
+  a.st = 'trot'; a.v = 2.1; a.pounces = aim ? 0 : 1; a.keen = simT - dir.decisive > PACE.between[0] - 6 ? 1.5 : 0.3; a.nose = 0.4; a.follows = 0; a.leaving = true;
+  return a;
+}
+function sendDeer() {
+  const e1 = edge(-1), e2 = edge(e1.side), a = born('deer', e1.x, e1.y, 0);
+  if (Kit.rand() < 0.45) { const b = Kit.pick(land.shrubs), ang = Math.atan2(e1.y - b.y, e1.x - b.x); a.route.push({ x: b.x + Math.cos(ang) * (b.r + 0.4), y: b.y + Math.sin(ang) * (b.r + 0.4), bush: b }); }
+  a.route.push({ x: e2.x, y: e2.y });
+  a.hd = Math.atan2(a.route[0].y - a.y, a.route[0].x - a.x);
+  a.st = 'walk'; a.v = 1.15; a.leaving = true;
+  return a;
+}
+
+/* ---- the director: what is sent out, and when ---- */
+const dir = { next: 1.4, pair: 0, hold: 0, busy: PACE.busy, decisive: -36, stamped: -9, phase: '', hare: -99, fox: -99, deer: -99, squirrel: -99, first: true, bird: 0 };
+const living = (kind) => { let n = 0; for (const a of animals) if (a.alive && (!kind || a.kind === kind)) n++; return n; };
+function decisive(what, x, y) { dir.decisive = simT; tally.decisive.push({ t: simT, what }); hooks.note(what, x, y); }
+// the pause before the next animal: longer when the page has been busy, shorter when it has been still
+const quiet = () => range(PACE.quiet[0], PACE.quiet[1]) * clamp(1 + 6 * (dir.busy - PACE.busy), 0.15, 3);
+// whether the owl is about depends on how long it is since anything decisive happened
+function mouseFate(night) {
+  const since = simT - dir.decisive, p = !night ? 0 : since > PACE.between[1] - 14 ? 1 : since > PACE.between[0] ? 0.55 : since > 30 ? 0.05 : 0;
+  return Kit.rand() < p ? (Kit.rand() < 0.82 ? 'strike' : 'miss') : Kit.rand() < 0.12 ? 'tunnel' : 'safe';
+}
+function direct(dt, ph) {
+  dir.busy += ((simT - dir.stamped < 0.45 ? 1 : 0) - dir.busy) * Math.min(1, dt / 40);
+  if (ph.name !== dir.phase) {
+    dir.phase = ph.name;
+    if (ph.name === 'snow') for (const a of animals) if (a.alive) takeCover(a);       // by morning no scent is left either
+    if (ph.name === 'night') {
+      trails.length = 0;
+      for (const a of animals) if (a.alive) trails.push(a.trail);
+      dir.next = simT + 1.4;
+      if (ph.n > 0) dir.decisive = Math.max(dir.decisive, simT - 22);      // each later night's count starts afresh
+      after(range(14, 34), () => hooks.sound({ t: simT, x: range(2, 14), snd: 'hoot', v: 1 }));
+      after(range(96, 150), () => hooks.sound({ t: simT, x: range(2, 14), snd: 'hoot', v: 1 }));
+    }
+    if (ph.name === 'dawn') { dir.bird = simT + range(5, 9); dir.squirrel = -99; }
+  }
+  if (ph.name === 'dawn' && simT >= dir.bird && ph.u < 0.97) { dir.bird = simT + range(2.2, 6.5); hooks.sound({ t: simT, x: range(2, 14), snd: 'bird', v: Kit.rand() }); }
+  if (ph.name === 'snow' || ph.name === 'hush' || (ph.name === 'dawn' && ph.u > 0.8)) return;
+  const n = living(), night = ph.name === 'night', due = simT - dir.decisive > PACE.between[0];
+  if (n === 1 && simT >= dir.pair) {
+    // a second animal while the first is still about, but only where the two make a story
+    dir.pair = simT + range(5, 10);
+    const hare = animals.find((a) => a.alive && a.kind === 'hare' && (a.st === 'nibble' || a.st === 'hop' || a.st === 'sit'));
+    if (hare && due && hare.trail.pts.length > 10 && simT - dir.fox > 30) {            // the fox comes in across the hare's line
+      sendFox(hare.trail.pts[Math.floor(hare.trail.pts.length * range(0.3, 0.6))], hare); dir.fox = simT;
+    } else if (!living('mouse') && Kit.rand() < 0.35) sendMouse(mouseFate(night));     // or a mouse makes a run for it while something bigger is busy
+    return;
+  }
+  if (n > 0 || simT < dir.next) return;
+  // the page is empty and has been still long enough: who comes next
+  const opts = [];
+  const add = (k, w) => { if (w > 0) opts.push([k, w]); };
+  add('mouse', night ? (simT - dir.decisive > PACE.between[1] - 14 ? 40 : 4) : 1.6);
+  if (simT - dir.hare > (due ? 45 : 70)) add('hare', due ? 3.5 : 1.3);
+  if (simT - dir.fox > (due ? 40 : 70)) add('fox', (due ? 2.4 : 1.1) * (night ? 1 : 0.5));
+  if (simT - dir.deer > 150) add('deer', 0.45);
+  if (!night && land.trunks.length > 1 && simT - dir.squirrel > 7) add('squirrel', 6);
+  if (dir.first) { opts.length = 0; add('hare', 1); dir.first = false; }               // the first thing written on the first page is a hare
+  let total = 0;
+  for (const o of opts) total += o[1];
+  let pick = Kit.rand() * total, kind = opts[0][0];
+  for (const o of opts) { pick -= o[1]; if (pick <= 0) { kind = o[0]; break; } }
+  let made = null;
+  if (kind === 'mouse') made = sendMouse(mouseFate(night));
+  else if (kind === 'hare') { made = sendHare(); dir.hare = simT; }
+  else if (kind === 'fox') { made = sendFox(null, null); dir.fox = simT; }
+  else if (kind === 'deer') { made = sendDeer(); dir.deer = simT; }
+  else { made = sendSquirrel(); dir.squirrel = simT; }
+  dir.pair = simT + range(4, 8);
+  dir.next = simT + (made ? 0 : 0.6);
+}
+
+/* ---- one step of the night ---- */
+function advance(dt) {
+  simT += dt;
+  const ph = phaseAt(simT);
+  fill += dt * (ph.name === 'snow' ? 0.085 : ph.name === 'hush' ? 0.02 : 0.0008);
+  for (let i = 0; i < timers.length; i++) if (timers[i].t <= simT) { const fn = timers[i].fn; timers.splice(i--, 1); fn(); }
+  direct(dt, ph);
+  meetings();
+  let alive = 0;
+  for (let i = 0; i < animals.length; i++) {
+    const a = animals[i];
+    if (a.alive) {
+      MIND[a.kind](a, dt);
+      if (a.alive && a.st !== 'leap') { steer(a, dt); if (!a.quiet) tread(a, dt); else a.s += a.v * dt; }
+      if (a.alive) {
+        footfalls(a);
+        const tp = a.trail.pts, lastP = tp[tp.length - 1];
+        if (hyp(a.x - lastP.x, a.y - lastP.y) > 0.25) tp.push({ x: a.x, y: a.y, t: simT });
+        if ((a.leaving && outside(a, 0.75) && simT - a.born > 2) || simT - a.born > 75) gone(a, 'edge');
+      }
+    }
+    if (!a.alive) { animals.splice(i--, 1); if (!living()) dir.next = simT + quiet(); }
+    else alive++;
+  }
+  tally.time += dt;
+  if (simT - dir.stamped < 0.45) tally.writing += dt;
+  if (alive > tally.most) tally.most = alive;
+}
+/* </sim> */
+
+/* =====================================================================================================
+ *  The picture
+ * ===================================================================================================== */
+const HEAD = '#version 300 es\nprecision highp float;\nprecision highp sampler2D;\n';
+const NOISE = `
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}`;
+function program(vs, fs, name) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(name + ': ' + gl.getShaderInfoLog(sh));
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(name + ': ' + gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const nm = gl.getActiveUniform(p, i).name; u[nm] = gl.getUniformLocation(p, nm); }
+  return { p, u };
+}
+
+/* a print, pressed into the picture of heights: red is how deep the hollow is, green how high the snow round it was pushed up */
+const STAMP_VS = HEAD + `
+layout(location=0) in vec2 a_q;
+layout(location=1) in vec4 i_at;       // x, y, and which way it faces (cos, sin)
+layout(location=2) in vec4 i_is;       // half its length, half its width, depth, shape
+uniform vec2 u_world;
+out vec2 v_q; out vec2 v_w; flat out vec4 v_is;
+void main() {
+  vec2 l = a_q * 1.45 * i_is.xy;       // room round the print for its rim
+  v_w = i_at.xy + vec2(l.x * i_at.z - l.y * i_at.w, l.x * i_at.w + l.y * i_at.z);
+  v_q = a_q * 1.45; v_is = i_is;
+  gl_Position = vec4(v_w / u_world * 2.0 - 1.0, 0.0, 1.0);
+}`;
+const STAMP_FS = HEAD + NOISE + `
+in vec2 v_q; in vec2 v_w; flat in vec4 v_is; out vec4 frag;
+float lobe(vec2 p, vec2 c, vec2 r) { return 1.0 - smoothstep(0.5, 1.0, length((p - c) / r)); }
+float rimOf(float d) { return smoothstep(0.85, 1.06, d) * (1.0 - smoothstep(1.1, 1.42, d)); }
+float seg(vec2 p, vec2 a, vec2 b) { vec2 e = b - a, d = p - a; return length(d - e * clamp(dot(d, e) / dot(e, e), 0.0, 1.0)); }
+void main() {
+  int k = int(v_is.w + 0.5);
+  vec2 q = v_q;                                     // the print itself fills -1..1; x is the way the animal was facing
+  float n = noise(v_w * 85.0) - 0.5;                // the snow's own grain, the same wherever a print lands
+  float hollow = 0.0, rim = 0.0, d = length(q) + n * 0.16;
+  if (k == 0) { hollow = 1.0 - smoothstep(0.5, 1.0, d); rim = rimOf(d); }
+  else if (k == 1) {                                // a dog's foot: heel pad and four toes, in a shallow dish
+    hollow = max(max(lobe(q, vec2(-0.32, 0.0), vec2(0.58, 0.64)), 0.5 * (1.0 - smoothstep(0.6, 1.0, d))),
+      max(max(lobe(q, vec2(0.36, 0.56), vec2(0.36, 0.3)), lobe(q, vec2(0.36, -0.56), vec2(0.36, 0.3))),
+          max(lobe(q, vec2(0.7, 0.21), vec2(0.34, 0.25)), lobe(q, vec2(0.7, -0.21), vec2(0.34, 0.25)))));
+    rim = rimOf(d);
+  } else if (k == 2) {                              // a long hind foot: narrow at the heel, spread at the toes
+    float wide = mix(0.5, 1.0, smoothstep(-1.0, 0.5, q.x));
+    d = length(vec2(q.x, q.y / wide)) + n * 0.14;
+    hollow = (1.0 - smoothstep(0.52, 1.0, d)) * (0.86 + 0.14 * cos(q.y * 9.0) * smoothstep(0.2, 0.9, q.x));
+    rim = rimOf(d);
+  } else if (k == 3) {                              // cloven: two halves, pointed at the front
+    float off = abs(q.y) - 0.43, taper = 0.42 * (1.0 - 0.5 * smoothstep(-0.2, 1.0, q.x));
+    float c = length(vec2(q.x * 0.95, off / taper));
+    hollow = 1.0 - smoothstep(0.55, 1.0, c + n * 0.1);
+    rim = rimOf(d) * 0.8;
+  } else if (k == 4) {                              // a groove: a tail, a toe, a feather tip dragged along
+    hollow = (1.0 - smoothstep(0.25, 1.0, abs(q.y))) * (1.0 - smoothstep(0.75, 1.0, abs(q.x))) * (0.8 + n * 0.6);
+  } else if (k == 5) {                              // a wing, laid on the snow: the feathers fan out from the shoulder at x = -1
+    vec2 p = q - vec2(-1.0, 0.0);
+    float r = length(p) * 0.5, a = atan(p.y, p.x), spread = 1.02, f = (a / spread * 0.5 + 0.5) * 9.0, id = floor(f);
+    float tip = 0.74 + 0.2 * hash(vec2(id, 3.0)) - 0.12 * abs(a) / spread;
+    float vane = 0.5 + 0.5 * pow(abs(sin(f * 3.14159)), 0.7);
+    hollow = vane * smoothstep(0.1, 0.24, r) * (1.0 - smoothstep(tip - 0.07, tip, r)) * (1.0 - smoothstep(spread * 0.9, spread, abs(a))) * (0.75 + 0.25 * r) * (0.9 + n * 0.4);
+  } else if (k == 6) {                              // a pit: something went in hard and threw the snow out round it
+    d = length(q) + n * 0.3;
+    hollow = 1.0 - smoothstep(0.6, 0.92, d);
+    rim = smoothstep(0.8, 1.02, d) * (1.0 - smoothstep(1.08, 1.42, d)) * (1.7 + n * 2.4);
+  } else if (k == 7) {                              // the roof of a tunnel, lifted from below
+    rim = (1.0 - smoothstep(0.15, 1.0, abs(q.y))) * (1.0 - smoothstep(0.8, 1.0, abs(q.x))) * (2.2 + n * 2.0);
+  } else if (k == 8) {                              // trampled: no one print, just snow that has been stood about on
+    d = length(q) + (noise(v_w * 22.0) - 0.5) * 0.8;
+    hollow = (1.0 - smoothstep(0.25, 1.0, d)) * (0.5 + 0.9 * noise(v_w * 55.0));
+  } else {                                          // a twig, fallen flat
+    float t = min(seg(q, vec2(-0.95, -0.1), vec2(0.2, 0.05)), min(seg(q, vec2(0.2, 0.05), vec2(0.95, -0.2)), seg(q, vec2(0.05, 0.03), vec2(0.6, 0.75))));
+    hollow = 1.0 - smoothstep(0.03, 0.2, t);
+  }
+  frag = vec4(max(hollow, 0.0) * v_is.z, max(rim, 0.0) * v_is.z * 0.045, 0.0, 0.0);
+}`;
+const FILL_VS = HEAD + 'void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }';
+const FILL_FS = HEAD + 'uniform vec4 u_c; out vec4 frag; void main() { frag = u_c; }';
+
+/* the shadows of whatever stands up out of the snow: each is the thing's own outline, laid along the ground away from the light */
+const SHADE_VS = HEAD + `
+layout(location=0) in vec2 a_q;
+layout(location=1) in vec4 i_at;       // where it stands (x, y), how tall, how wide (metres)
+layout(location=2) in vec2 i_is;       // which outline, how dark
+uniform vec2 u_world;
+uniform vec3 u_cast;                   // the way shadows fall (unit x, y) and how many times longer than the thing is tall
+out vec2 v_uv; flat out vec3 v_is;
+void main() {
+  float along = (a_q.y * 0.5 + 0.5) * i_at.z * u_cast.z, across = a_q.x * 0.5 * i_at.w;
+  vec2 w = i_at.xy + u_cast.xy * along + vec2(-u_cast.y, u_cast.x) * across;
+  v_uv = a_q * 0.5 + 0.5; v_is = vec3(i_is, u_cast.z);
+  gl_Position = vec4(w / u_world * 2.0 - 1.0, 0.0, 1.0);
+}`;
+const SHADE_FS = HEAD + `
+in vec2 v_uv; flat in vec3 v_is; out vec4 frag;
+uniform sampler2D u_cut;
+void main() {
+  // the further a shadow is from what casts it, the softer its edge
+  float soft = clamp(0.4 + v_uv.y * (1.6 + 0.5 * v_is.z), 0.0, 5.5);
+  float a = textureLod(u_cut, vec2((v_is.x + v_uv.x) / 7.0, 1.0 - v_uv.y), soft).a;
+  frag = vec4(1.0 - a * v_is.y * (1.0 - 0.45 * smoothstep(0.5, 1.0, v_uv.y)));
+}`;
+
+/* the snow, lit */
+const SHOW_VS = FILL_VS;
+const SHOW_FS = HEAD + NOISE + `
+uniform vec2 u_res, u_world, u_tex;
+uniform vec4 u_view;                   // the part of the snow in the picture: x0, y0, x1, y1 (metres)
+uniform sampler2D u_snow, u_base, u_mask, u_furn, u_grain;
+uniform vec3 u_light, u_key, u_amb;
+uniform vec4 u_look;                   // how dark cast shadows are, how fully a hollow shades itself, sparkle, time
+uniform float u_veil, u_deep;
+out vec4 frag;
+void main() {
+  vec2 uv = gl_FragCoord.xy / u_res;
+  vec2 w = vec2(mix(u_view.x, u_view.z, uv.x), mix(u_view.w, u_view.y, uv.y));
+  vec2 t = w / u_world, px = 1.0 / u_tex;
+  // heights of the prints here and one step right and down: hollows count down, rims up
+  vec2 o = max(texture(u_snow, t).rg, 0.0) * u_deep;
+  vec2 b = max(texture(u_snow, t + vec2(px.x, 0.0)).rg, 0.0) * u_deep, d = max(texture(u_snow, t + vec2(0.0, px.y)).rg, 0.0) * u_deep;
+  float deep = o.r, here = o.g - o.r;
+  vec2 slope = vec2(b.g - b.r - here, d.g - d.r - here) * 5.4;
+  vec4 base = texture(u_base, t);
+  slope += base.xy;
+  // the crust: wind ripples and grain too fine to keep in a picture
+  vec2 ga = texture(u_grain, mat2(0.89, 0.45, -0.45, 0.89) * w * 0.37).rg, gb = texture(u_grain, mat2(0.53, -0.85, 0.85, 0.53) * w * 0.83 + 0.37).gb;
+  slope += (ga - 0.5) * 0.034 + (gb - 0.5) * 0.022;
+  vec3 n = normalize(vec3(-slope, 1.0));
+  float ndl = max(dot(n, u_light), 0.0);
+  float shad = mix(1.0, texture(u_mask, t).r, u_look.x);
+  float own = 1.0 - clamp(deep * u_look.y, 0.0, 1.0);                     // the floor of a hollow is in the shade of its own wall
+  vec3 lit = u_amb * (1.0 - 0.5 * clamp(deep * 1.3, 0.0, 1.0)) * (0.94 + 0.06 * n.z) + u_key * ndl * shad * own;
+  vec3 col = vec3(0.96, 0.975, 1.0) * lit;
+  // sparkle: each grain of the crust is a tiny mirror facing its own way, and flashes when the light finds it
+  vec2 g = floor(w * 74.0);
+  float h1 = hash(g), h2 = hash(g + 19.7);
+  vec3 facet = normalize(vec3(h1 - 0.5, h2 - 0.5, 0.5 + 0.05 * sin(u_look.w * (0.4 + h2 * 1.7) + h1 * 40.0)));
+  float glint = smoothstep(0.9986, 0.9998, dot(facet, normalize(u_light + vec3(0.0, 0.0, 1.0))));
+  col += u_key * glint * u_look.z * shad * own * (0.6 + 0.8 * h2);
+  // what stands in the snow
+  vec4 f = texture(u_furn, t);
+  col = col * (1.0 - f.a) + f.rgb * (u_amb * 1.25 + u_key * (0.25 + 0.5 * ndl) * shad);
+  col = mix(col, u_amb * 1.02, u_veil);
+  vec2 v = uv - 0.5;
+  col *= 1.0 - 0.3 * dot(v, v);
+  col += (hash(gl_FragCoord.xy + fract(u_look.w) * 61.0) - 0.5) * 0.014;
+  frag = vec4(col, 1.0);
+}`;
+
+/* falling flakes and kicked-up powder */
+const DOT_VS = HEAD + `
+layout(location=0) in vec4 a_dot;      // x, y on the screen (-1..1), size in pixels, how solid
+out float v_a;
+void main() { gl_Position = vec4(a_dot.xy, 0.0, 1.0); gl_PointSize = a_dot.z; v_a = a_dot.w; }`;
+const DOT_FS = HEAD + `
+in float v_a; out vec4 frag;
+uniform vec3 u_tint;
+void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = (1.0 - smoothstep(0.35, 1.0, d)) * v_a; frag = vec4(u_tint * a, a); }`;
+
+const P = { stamp: program(STAMP_VS, STAMP_FS, 'stamp'), fill: program(FILL_VS, FILL_FS, 'fill'), shade: program(SHADE_VS, SHADE_FS, 'shade'),
+  show: program(SHOW_VS, SHOW_FS, 'show'), dot: program(DOT_VS, DOT_FS, 'dot') };
+
+/* ---- pictures that last: the heights of the prints, and the shadows ---- */
+const TEX = { w: 2560, h: 1080 };                    // the print picture: 160 texels to the metre
+const MASK = { w: 1280, h: 540 };
+const float16 = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')) && !Kit.query.has('bytes');
+function target(unit, w, h, internal, format, type, filter) {
+  const tex = gl.createTexture(), fbo = gl.createFramebuffer();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { tex, fbo, ok, w, h };
+}
+// units: 0 prints, 1 the untouched snow's slopes, 2 shadows, 3 trees and grass, 4 outlines for shadows, 5 the grain of the crust
+let snow = float16 ? target(0, TEX.w, TEX.h, gl.RG16F, gl.RG, gl.HALF_FLOAT, gl.LINEAR) : null;
+const DEEP = snow && snow.ok ? 1 : 1 / 1.6;          // without half-float pictures the depths are squeezed into a byte
+if (!snow || !snow.ok) snow = target(0, TEX.w, TEX.h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+const mask = target(2, MASK.w, MASK.h, gl.R8, gl.RED, gl.UNSIGNED_BYTE, gl.LINEAR);
+
+/* ---- pictures made once: the snow before anyone walked on it, and what stands in it ---- */
+function mulberry(a) { return function () { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const art = mulberry((Kit.seed ^ 0x51ce5) >>> 0);      // the painting has its own dice, so it never changes what the animals do
+const ar = (a, b) => a + (b - a) * art();
+(function relief() {
+  const W = 1280, H = 540, hgt = new Float32Array(W * H), out = new Float32Array(W * H * 2), sx = WORLD.w / W, sy = WORLD.h / H;
+  const hsh = (i, j) => { let h = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + Kit.seed) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  const vn = (x, y) => { const i = Math.floor(x), j = Math.floor(y); let fx = x - i, fy = y - j; fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    const a = hsh(i, j), b = hsh(i + 1, j), c = hsh(i, j + 1), d = hsh(i + 1, j + 1); return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy; };
+  const bump = (d, r) => { const u = Math.max(0, 1 - d / r); return u * u * (3 - 2 * u); };
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      const x = (i + 0.5) * sx, y = (j + 0.5) * sy;
+      let h = 0.2 * vn(x * 0.3, y * 0.3) + 0.035 * vn(x * 0.85 + 9, y * 0.85 + 4);                                        // drifts
+      for (const t of land.trunks) h -= 0.028 * bump(hyp(t.x - x, t.y - y) - t.r, 0.7);                                   // the well the wind scours round a trunk
+      for (const t of land.tufts) h += 0.008 * bump(hyp(t.x - x, t.y - y), t.r * 1.9);                                     // snow heaped on a tuft
+      for (const t of land.shrubs) h += 0.012 * bump(hyp(t.x - x, t.y - y), t.r * 1.3);
+      for (const t of land.holes) h -= 0.035 * bump(hyp(t.x - x, t.y - y), 0.07);
+      const L = land.log, ux = Math.cos(L.a), uy = Math.sin(L.a), along = clamp((x - L.x) * ux + (y - L.y) * uy, -L.half, L.half);
+      const dl = hyp(x - L.x - ux * along, y - L.y - uy * along);
+      h += 0.03 * bump(dl, 0.36);
+      hgt[j * W + i] = h;
+    }
+  }
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      const l = hgt[j * W + Math.max(0, i - 1)], r = hgt[j * W + Math.min(W - 1, i + 1)], u = hgt[Math.max(0, j - 1) * W + i], d = hgt[Math.min(H - 1, j + 1) * W + i];
+      out[(j * W + i) * 2] = (r - l) / (2 * sx) * 1.5; out[(j * W + i) * 2 + 1] = (d - u) / (2 * sy) * 1.5;          // slopes, steepened so that the low light can find them
+    }
+  }
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, W, H, 0, gl.RG, gl.FLOAT, out);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+})();
+
+// the grain of the crust: three layers of soft noise in a small picture that repeats, so the lighting can read it instead of computing it
+(function grain() {
+  const N = 256, CELL = 8, M = N / CELL, px = new Uint8Array(N * N * 4), lat = [];
+  for (let k = 0; k < 3; k++) { const a = new Float32Array(M * M); for (let i = 0; i < a.length; i++) a[i] = art(); lat.push(a); }
+  for (let j = 0; j < N; j++) {
+    for (let i = 0; i < N; i++) {
+      const x = i / CELL, y = j / CELL, i0 = Math.floor(x), j0 = Math.floor(y);
+      let fx = x - i0, fy = y - j0;
+      fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+      for (let k = 0; k < 3; k++) {
+        const a = lat[k], p = (u, v) => a[(v % M) * M + (u % M)];
+        px[(j * N + i) * 4 + k] = 255 * lerp(lerp(p(i0, j0), p(i0 + 1, j0), fx), lerp(p(i0, j0 + 1), p(i0 + 1, j0 + 1), fx), fy);
+      }
+      px[(j * N + i) * 4 + 3] = 255;
+    }
+  }
+  gl.activeTexture(gl.TEXTURE5);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+})();
+
+(function furniture() {
+  const PX = 120, cv = document.createElement('canvas');
+  cv.width = WORLD.w * PX; cv.height = WORLD.h * PX;
+  const c = cv.getContext('2d');
+  c.lineCap = 'round';
+  const m = (v) => v * PX;
+  // dry stalks standing through the snow: from above, little more than a dot each
+  for (const s of land.stalks) { c.fillStyle = 'rgba(92,74,48,.9)'; c.beginPath(); c.arc(m(s.x), m(s.y), ar(1.2, 2.4), 0, TAU); c.fill(); }
+  // tufts of dead grass, bent over, with the hole a mouse keeps open underneath
+  for (const t of land.tufts) {
+    for (let n = 0; n < 56; n++) {
+      const a = ar(0, TAU), r0 = ar(0, t.r * 0.35), r1 = t.r * ar(0.7, 1.55), bend = ar(-0.5, 0.5);
+      const x0 = t.x + Math.cos(a) * r0, y0 = t.y + Math.sin(a) * r0, x1 = t.x + Math.cos(a + bend * 0.5) * r1, y1 = t.y + Math.sin(a + bend * 0.5) * r1;
+      const tone = ar(0, 1);
+      c.strokeStyle = `rgba(${Math.round(150 + 50 * tone)},${Math.round(120 + 45 * tone)},${Math.round(70 + 30 * tone)},${ar(0.55, 0.95)})`;
+      c.lineWidth = ar(1.2, 2.8);
+      c.beginPath(); c.moveTo(m(x0), m(y0));
+      c.quadraticCurveTo(m((x0 + x1) / 2 + Math.cos(a + 1.57) * bend * 0.12), m((y0 + y1) / 2 + Math.sin(a + 1.57) * bend * 0.12), m(x1), m(y1));
+      c.stroke();
+    }
+    for (let n = 0; n < 7; n++) { const a = ar(0, TAU), r = ar(0, t.r * 0.8); c.fillStyle = 'rgba(250,252,255,.9)'; c.beginPath(); c.arc(m(t.x + Math.cos(a) * r), m(t.y + Math.sin(a) * r), ar(2, 5), 0, TAU); c.fill(); }
+  }
+  for (const h of land.holes) { c.fillStyle = 'rgba(28,24,26,.85)'; c.beginPath(); c.ellipse(m(h.x), m(h.y), 3.6, 2.6, ar(0, 3), 0, TAU); c.fill(); }
+  // bare bushes: dark stems, red at the tips, which is what the hare comes for
+  for (const s of land.shrubs) {
+    for (let n = 0; n < 11; n++) {
+      const a = n / 11 * TAU + ar(-0.2, 0.2), len = s.r * ar(0.7, 1.15);
+      const twig = (x, y, ang, l, wdt, depth) => {
+        const x1 = x + Math.cos(ang) * l, y1 = y + Math.sin(ang) * l;
+        c.strokeStyle = depth > 1 ? 'rgba(150,52,40,.95)' : 'rgba(74,44,38,.96)';
+        c.lineWidth = wdt;
+        c.beginPath(); c.moveTo(m(x), m(y)); c.lineTo(m(x1), m(y1)); c.stroke();
+        if (depth < 3) for (let k = 0; k < 2; k++) twig(lerp(x, x1, ar(0.45, 0.9)), lerp(y, y1, ar(0.45, 0.9)), ang + ar(0.3, 0.8) * (k ? 1 : -1), l * ar(0.45, 0.65), wdt * 0.62, depth + 1);
+      };
+      twig(s.x + Math.cos(a) * 0.04, s.y + Math.sin(a) * 0.04, a, len, 3.4, 0);
+    }
+  }
+  // the fallen log: bark, a broken end, snow lying along the top
+  const L = land.log;
+  c.save();
+  c.translate(m(L.x), m(L.y)); c.rotate(L.a);
+  const hw = m(L.half), hr = m(L.r);
+  c.fillStyle = '#4a3c30';
+  c.beginPath(); c.roundRect(-hw, -hr, hw * 2, hr * 2, hr * 0.8); c.fill();
+  for (let n = 0; n < 60; n++) { c.strokeStyle = `rgba(${ar(20, 110)},${ar(15, 85)},${ar(10, 60)},.5)`; c.lineWidth = ar(0.8, 2); const y = ar(-hr, hr) * 0.9, x = ar(-hw, hw * 0.7); c.beginPath(); c.moveTo(x, y); c.lineTo(x + ar(10, 60), y + ar(-1.5, 1.5)); c.stroke(); }
+  c.fillStyle = '#8a7358'; c.beginPath(); c.ellipse(hw - 3, 0, 5, hr * 0.86, 0, 0, TAU); c.fill();
+  c.strokeStyle = 'rgba(60,44,30,.7)'; c.lineWidth = 1; for (let r = 0.25; r < 0.9; r += 0.22) { c.beginPath(); c.ellipse(hw - 3, 0, 5 * r, hr * 0.86 * r, 0, 0, TAU); c.stroke(); }
+  c.fillStyle = 'rgba(250,252,255,.96)';
+  c.beginPath();
+  for (let x = -hw * 0.94; x <= hw * 0.8; x += 6) c.lineTo(x, -hr * 0.5 + ar(-2.5, 2.5));
+  for (let x = hw * 0.8; x >= -hw * 0.94; x -= 6) c.lineTo(x, hr * 0.42 + ar(-2.5, 2.5));
+  c.fill();
+  c.restore();
+  // tree trunks, cut through as on a plan, with snow plastered up the windward side
+  for (const t of land.trunks) {
+    const R = m(t.r);
+    c.fillStyle = '#3a3029';
+    c.beginPath();
+    for (let k = 0; k <= 40; k++) { const a = k / 40 * TAU, r = R * (1 + 0.1 * Math.sin(a * 5 + t.x) + 0.05 * Math.sin(a * 11 + t.y)); c.lineTo(m(t.x) + Math.cos(a) * r, m(t.y) + Math.sin(a) * r); }
+    c.fill();
+    for (let k = 0; k < 44; k++) { const a = ar(0, TAU), r0 = R * ar(0.25, 0.8); c.strokeStyle = `rgba(${ar(70, 125)},${ar(55, 100)},${ar(40, 80)},.55)`; c.lineWidth = ar(0.8, 2); c.beginPath(); c.moveTo(m(t.x) + Math.cos(a) * r0, m(t.y) + Math.sin(a) * r0); c.lineTo(m(t.x) + Math.cos(a) * R * 1.02, m(t.y) + Math.sin(a) * R * 1.02); c.stroke(); }
+    c.fillStyle = 'rgba(250,252,255,.95)';
+    c.beginPath(); c.ellipse(m(t.x) - R * 0.5, m(t.y) - R * 0.42, R * 0.62, R * 0.4, -0.7, 0, TAU); c.fill();
+  }
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+})();
+
+// outlines seen from the side, for shadows: three bare trees, a bush, a tuft, a stalk, a plain bar. Each stands on the bottom edge of its cell.
+const casters = [];
+(function outlines() {
+  const CW = 256, CH = 512, cv = document.createElement('canvas');
+  cv.width = CW * 7; cv.height = CH;
+  const c = cv.getContext('2d');
+  c.strokeStyle = c.fillStyle = '#fff'; c.lineCap = 'round';
+  const limb = (x, y, ang, len, wdt, depth) => {
+    const x1 = x + Math.sin(ang) * len, y1 = y - Math.cos(ang) * len;
+    c.lineWidth = wdt; c.beginPath(); c.moveTo(x, y); c.lineTo(x1, y1); c.stroke();
+    if (depth >= 6 || wdt < 0.7) return;
+    const kids = depth < 2 ? 3 : 2;
+    for (let k = 0; k < kids; k++) limb(lerp(x, x1, depth ? ar(0.55, 1) : ar(0.6, 1)), lerp(y, y1, depth ? ar(0.55, 1) : ar(0.6, 1)), ang + ar(0.25, 0.75) * (k % 2 ? 1 : -1) + ar(-0.1, 0.1), len * ar(0.58, 0.74), wdt * ar(0.55, 0.68), depth + 1);
+  };
+  for (let n = 0; n < 3; n++) { c.save(); c.beginPath(); c.rect(n * CW + 14, 0, CW - 28, CH); c.clip(); limb(n * CW + CW / 2, CH, ar(-0.05, 0.05), CH * 0.4, 15, 0); c.restore(); }
+  for (let k = 0; k < 13; k++) { c.save(); c.beginPath(); c.rect(3 * CW + 14, 0, CW - 28, CH); c.clip(); limb(3 * CW + CW / 2 + ar(-18, 18), CH, ar(-0.95, 0.95), CH * ar(0.3, 0.5), 7, 3); c.restore(); }
+  for (let k = 0; k < 40; k++) { const a = ar(-1.1, 1.1), l = CH * ar(0.45, 0.95), x = 4 * CW + CW / 2 + ar(-30, 30); c.lineWidth = ar(3, 7); c.beginPath(); c.moveTo(x, CH); c.quadraticCurveTo(x + Math.sin(a) * l * 0.4, CH - l * 0.7, x + Math.sin(a) * l * 0.75, CH - Math.cos(a) * l); c.stroke(); }
+  c.lineWidth = 16; c.beginPath(); c.moveTo(5 * CW + CW / 2, CH); c.lineTo(5 * CW + CW / 2 + 6, CH * 0.14); c.stroke();
+  c.beginPath(); c.ellipse(5 * CW + CW / 2 + 8, CH * 0.11, 30, 54, 0.15, 0, TAU); c.fill();
+  const fade = c.createLinearGradient(0, 0, 0, CH); fade.addColorStop(0, 'rgba(255,255,255,0)'); fade.addColorStop(0.45, '#fff');
+  c.fillStyle = fade; c.fillRect(6 * CW + 20, 0, CW - 40, CH); c.fillStyle = '#fff';
+  gl.activeTexture(gl.TEXTURE4);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  // everything that casts one: x, y, how tall, how wide, which outline, how dark
+  for (const t of land.trunks.concat(land.far)) casters.push(t.x, t.y, t.tall, t.tall * 0.5, t.cell, 1);
+  for (const s of land.shrubs) casters.push(s.x, s.y, 0.85, 1.15, 3, 0.9);
+  for (const t of land.tufts) casters.push(t.x, t.y, t.r * 1.5, t.r * 2.6, 4, 0.85);
+  for (const s of land.stalks) casters.push(s.x, s.y, s.tall, s.tall * 0.5, 5, 0.8);
+  const L = land.log;
+  for (let u = -L.half; u <= L.half; u += 0.05) casters.push(L.x + Math.cos(L.a) * u, L.y + Math.sin(L.a) * u, 0.3, 0.3, 6, 0.85);       // the log, as a row of short posts
+})();
+
+/* ---- geometry ---- */
+const quad = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+function instanced(sizes) {                          // a square drawn many times, each with its own row of numbers
+  const vao = gl.createVertexArray(), buf = gl.createBuffer(), stride = sizes.reduce((a, b) => a + b, 0) * 4;
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  let off = 0;
+  sizes.forEach((n, i) => { gl.enableVertexAttribArray(i + 1); gl.vertexAttribPointer(i + 1, n, gl.FLOAT, false, stride, off); gl.vertexAttribDivisor(i + 1, 1); off += n * 4; });
+  gl.bindVertexArray(null);
+  return { vao, buf };
+}
+const stampGeo = instanced([4, 4]), shadeGeo = instanced([4, 2]);
+gl.bindBuffer(gl.ARRAY_BUFFER, shadeGeo.buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(casters), gl.STATIC_DRAW);
+const dotVao = gl.createVertexArray(), dotBuf = gl.createBuffer(), MAXDOT = 1400, dots = new Float32Array(MAXDOT * 4);
+gl.bindVertexArray(dotVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, dotBuf);
+gl.bufferData(gl.ARRAY_BUFFER, dots, gl.DYNAMIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+gl.bindVertexArray(null);
+
+/* ---- the light through the cycle ---- */
+const mix3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+const sm = Kit.smooth;
+function sky(t) {
+  const ph = phaseAt(t), u = ph.u, rad = Math.PI / 180;
+  const L = { az: 0, el: 30, key: [0, 0, 0], amb: [0, 0, 0], shade: 0, spark: 0, veil: 0, flakes: 0 };
+  if (ph.name === 'night' || ph.name === 'hush') {
+    const v = ph.name === 'hush' ? 0 : u, up = ph.name === 'hush' ? 0 : (t < 12 ? 1 : sm(0, 0.03, u)) * (1 - sm(0.9, 1, u));
+    L.az = lerp(-150, -38, v); L.el = 23 + 13 * Math.sin(Math.PI * v);                    // the moon crosses from the upper left to the upper right
+    L.key = [0.78 * up, 0.85 * up, 0.98 * up];
+    L.amb = mix3([0.3, 0.37, 0.54], [0.34, 0.39, 0.57], sm(0.88, 1, v));
+    L.shade = 0.82 * up; L.spark = 1.5 * up; L.flakes = 0.035;
+    if (ph.name === 'hush') { L.amb = mix3([0.56, 0.61, 0.72], [0.3, 0.37, 0.54], sm(0, 1, u)); L.veil = 0.22 * (1 - sm(0, 0.8, u)); L.flakes = lerp(0.3, 0.035, u); }
+  } else if (ph.name === 'dawn') {
+    const up = sm(0.0, 0.3, u) * (1 - sm(0.93, 1, u));
+    L.az = lerp(4, 14, u); L.el = lerp(2.2, 9.5, u);                                      // the sun comes up on the right
+    const c = mix3([1.0, 0.46, 0.36], [1.0, 0.78, 0.5], sm(0.1, 0.8, u));
+    L.key = [c[0] * 3.0 * up, c[1] * 3.0 * up, c[2] * 3.0 * up];
+    L.amb = mix3(mix3([0.34, 0.39, 0.57], [0.45, 0.45, 0.59], sm(0, 0.4, u)), [0.56, 0.61, 0.72], sm(0.9, 1, u));
+    L.shade = 0.93 * up; L.spark = 2.2 * up;
+    L.flakes = 0.02 + 0.3 * sm(0.93, 1, u);
+  } else {                                                                                 // snowfall: flat grey light, no shadows at all
+    L.amb = [0.56, 0.61, 0.72]; L.veil = 0.22 * sm(0, 0.15, u); L.flakes = lerp(0.3, 1, sm(0, 0.2, u)) * (1 - 0.7 * sm(0.85, 1, u)); L.el = 40; L.az = -90;
+  }
+  const e = L.el * rad, a = L.az * rad;
+  L.dir = [Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), Math.sin(e)];
+  L.long = 1 / Math.tan(Math.max(e, 0.035));                                               // how many times its own height a shadow is long
+  L.own = clamp(0.42 * L.long, 0.3, 3.2);
+  L.name = ph.name;
+  return L;
+}
+
+/* ---- flakes: seen from above, each starts big and soft near the eye and shrinks to a point as it reaches the ground ---- */
+const flakes = [];
+for (let i = 0; i < 1000; i++) flakes.push({ x: art(), y: art(), z: art(), sway: ar(0, TAU), k: ar(0.7, 1.3) });
+const powder = [];
+
+/* ---- sound ---- */
+let voice = null;
+const recent = [];                                     // the last minute of sounds, kept so that their loudness can be measured without ears
+// what each kind of footfall sounds like: centre pitch (Hz), length (s), loudness, and a low thump under it (Hz, 0 for none)
+const CRUNCH = {
+  mouse: [6200, 0.012, 0.14, 0], sqF: [3900, 0.02, 0.18, 0], sqH: [3000, 0.03, 0.22, 0], fox: [2100, 0.045, 0.27, 0],
+  hareF: [1700, 0.04, 0.26, 0], hareH: [950, 0.075, 0.36, 92], deer: [780, 0.09, 0.38, 70],
+  owl: [520, 0.15, 0.42, 58], wings: [900, 0.24, 0.11, 0], pounce: [700, 0.1, 0.38, 76], snout: [1500, 0.13, 0.12, 0],
+  spring: [1300, 0.06, 0.1, 0], scratch: [2600, 0.11, 0.08, 0], nip: [3400, 0.018, 0.07, 0],
+};
+function buildVoice(ctx, out) {
+  const room = Kit.reverb ? Kit.reverb(ctx, 2.2) : null, wet = ctx.createGain();
+  wet.gain.value = 0.22;
+  if (room) { room.connect(wet); wet.connect(out); }
+  const len = ctx.sampleRate * 2, nb = ctx.createBuffer(1, len, ctx.sampleRate), nd = nb.getChannelData(0);
+  for (let i = 0; i < len; i++) nd[i] = Math.random() * 2 - 1;
+  const pan = (x) => { const p = ctx.createStereoPanner(); p.pan.value = clamp((x / WORLD.w - 0.5) * 2.4, -0.9, 0.9); p.connect(out); if (room) p.connect(room); return p; };
+  // snow under a foot: a burst of hiss whose pitch falls as the crust gives
+  function crunch(at, x, kind, speed) {
+    const c = CRUNCH[kind], hard = (1 + 0.03 * Math.min(speed || 0, 9)) * (0.8 + 0.4 * Math.random()), tune = 0.92 + 0.16 * Math.random(), src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain(), p = pan(x);
+    src.buffer = nb; src.loop = true;
+    bp.type = 'bandpass'; bp.Q.value = 1.1;
+    bp.frequency.setValueAtTime(c[0] * 1.35 * tune, at); bp.frequency.exponentialRampToValueAtTime(c[0] * 0.72 * tune, at + c[1]);
+    g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(c[2] * hard, at + 0.002); g.gain.exponentialRampToValueAtTime(0.0004, at + c[1] * 2.4);
+    src.connect(bp); bp.connect(g); g.connect(p);
+    src.start(at, Math.random() * 1.5); src.stop(at + c[1] * 2.5 + 0.02);
+    if (c[3]) {
+      const o = ctx.createOscillator(), og = ctx.createGain();
+      o.frequency.setValueAtTime(c[3], at); o.frequency.exponentialRampToValueAtTime(c[3] * 0.58, at + 0.09);
+      og.gain.setValueAtTime(0, at); og.gain.linearRampToValueAtTime(c[2] * 0.9 * hard, at + 0.004); og.gain.exponentialRampToValueAtTime(0.0004, at + 0.16);
+      o.connect(og); og.connect(p); o.start(at); o.stop(at + 0.2);
+    }
+  }
+  function tone(at, x, f0, f1, dur, vol, type, trem) {
+    const o = ctx.createOscillator(), g = ctx.createGain(), p = pan(x);
+    o.type = type || 'sine';
+    o.frequency.setValueAtTime(f0, at); o.frequency.exponentialRampToValueAtTime(f1, at + dur);
+    g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(vol, at + Math.min(0.06, dur * 0.3)); g.gain.setValueAtTime(vol, at + dur * 0.7); g.gain.linearRampToValueAtTime(0, at + dur);
+    if (trem) { const l = ctx.createOscillator(), lg = ctx.createGain(); l.frequency.value = trem; lg.gain.value = vol * 0.45; l.connect(lg); lg.connect(g.gain); l.start(at); l.stop(at + dur); }
+    o.connect(g); g.connect(p); o.start(at); o.stop(at + dur + 0.02);
+  }
+  const special = {
+    snap(at, x) {                                      // a dry twig: a crack, and the ring of the wood
+      const src = ctx.createBufferSource(), hp = ctx.createBiquadFilter(), g = ctx.createGain(), p = pan(x);
+      src.buffer = nb; hp.type = 'highpass'; hp.frequency.value = 2400;
+      g.gain.setValueAtTime(0.32, at); g.gain.exponentialRampToValueAtTime(0.0004, at + 0.05);
+      src.connect(hp); hp.connect(g); g.connect(p); src.start(at, Math.random()); src.stop(at + 0.07);
+      tone(at, x, 1900, 1500, 0.05, 0.07, 'triangle');
+    },
+    hoot(at, x) {                                      // a tawny owl a long way off: one long note, a wait, then the quavering one
+      tone(at, x, 392, 372, 0.85, 0.032); tone(at + 3.0, x, 380, 372, 0.14, 0.026); tone(at + 3.35, x, 396, 356, 1.35, 0.034, 'sine', 11);
+    },
+    bird(at, x, v) {                                   // first birds: a tit's two notes, or a thin falling phrase
+      if (v < 0.55) { for (let k = 0; k < 4 + Math.floor(v * 6); k++) tone(at + k * 0.19, x, k % 2 ? 3350 : 4250, k % 2 ? 3300 : 4200, 0.12, 0.014); }
+      else { let f = 5200; for (let k = 0; k < 6; k++) { tone(at + k * 0.13, x, f, f * 0.93, 0.09, 0.012); f *= 0.9 + 0.06 * Math.sin(k * 2.1 + v * 9); } }
+    },
+  };
+  // the wind over the field, and the hiss of snow coming down
+  const src = ctx.createBufferSource(), lp = ctx.createBiquadFilter(), wind = ctx.createGain(), hp = ctx.createBiquadFilter(), hiss = ctx.createGain();
+  src.buffer = nb; src.loop = true;
+  lp.type = 'lowpass'; lp.frequency.value = 360; lp.Q.value = 0.4; wind.gain.value = 0.12;
+  hp.type = 'bandpass'; hp.frequency.value = 3600; hp.Q.value = 0.5; hiss.gain.value = 0;
+  src.connect(lp); lp.connect(wind); wind.connect(out);
+  src.connect(hp); hp.connect(hiss); hiss.connect(out);
+  src.start();
+  return { ctx, wind, hiss, play(e, at) { if (special[e.snd]) special[e.snd](at, e.x, e.v); else if (CRUNCH[e.snd]) crunch(at, e.x, e.snd, e.v); } };
+}
+Kit.sound((ctx, out) => { voice = buildVoice(ctx, out); });
+function pump(L) {
+  for (const e of heard) { recent.push(e); if (voice && Kit.sounding) voice.play(e, voice.ctx.currentTime + Math.max(0, e.t - simT) + 0.04); }
+  heard.length = 0;
+  while (recent.length && recent[0].t < simT - 60) recent.shift();
+  if (voice && Kit.sounding) {
+    const now = voice.ctx.currentTime;
+    voice.wind.gain.setTargetAtTime(0.11 + 0.05 * Math.sin(simT * 0.21) + 0.12 * L.flakes, now, 0.6);
+    voice.hiss.gain.setTargetAtTime(0.035 * Math.max(0, L.flakes - 0.1), now, 0.5);
+  }
+}
+// for checking levels without ears: plays back the last `seconds` of the night through the same instrument, off line
+window.soundCheck = async function (seconds) {
+  const rate = 44100, off = new OfflineAudioContext(2, rate * seconds, rate), master = off.createGain(), lim = off.createDynamicsCompressor();
+  lim.threshold.value = -12; lim.knee.value = 12; lim.ratio.value = 8; lim.attack.value = 0.003; lim.release.value = 0.25;
+  master.connect(lim); lim.connect(off.destination);
+  const v = buildVoice(off, master), t0 = simT - seconds;
+  let n = 0;
+  for (const e of recent) if (e.t >= t0 && e.t < simT - 0.5) { v.play(e, e.t - t0); n++; }
+  const buf = await off.startRendering();
+  let peak = 0, sum = 0;
+  for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; sum += a * a; } }
+  return { events: n, peak: +peak.toFixed(3), rms: +Math.sqrt(sum / (2 * rate * seconds)).toFixed(4) };
+};
+
+/* ---- one frame ---- */
+let applied = 0, frameN = 0, lastPhase = '';
+const rows = new Float32Array(4096 * 8);
+function pressPrints() {
+  // first let the snow that has fallen since last time settle into every hollow
+  gl.bindFramebuffer(gl.FRAMEBUFFER, snow.fbo);
+  gl.viewport(0, 0, TEX.w, TEX.h);
+  gl.enable(gl.BLEND);
+  const ph = phaseAt(simT).name;
+  if (ph !== lastPhase) {
+    if (lastPhase === 'snow') { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); applied = fill; }       // a clean page
+    lastPhase = ph;
+  }
+  if (fill - applied > (DEEP === 1 ? 0.004 : 1 / 255 / DEEP)) {
+    gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT); gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(P.fill.p);
+    const c = (fill - applied) * DEEP;
+    gl.uniform4f(P.fill.u.u_c, c, c, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    applied = fill;
+  }
+  if (prints.length) {
+    gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(P.stamp.p);
+    gl.uniform2f(P.stamp.u.u_world, WORLD.w, WORLD.h);
+    gl.bindVertexArray(stampGeo.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, stampGeo.buf);
+    for (let from = 0; from < prints.length; from += 4096) {
+      let n = 0;
+      for (let i = from; i < Math.min(prints.length, from + 4096); i++) {
+        const p = prints[i], d = p.d - (applied - p.f0);                // less whatever snow has fallen in it since it was made
+        if (d <= 0.01) continue;
+        const o = n++ * 8;
+        rows[o] = p.x; rows[o + 1] = p.y; rows[o + 2] = p.c; rows[o + 3] = p.s; rows[o + 4] = p.a; rows[o + 5] = p.b; rows[o + 6] = d * DEEP; rows[o + 7] = p.k;
+      }
+      gl.bufferData(gl.ARRAY_BUFFER, rows.subarray(0, n * 8), gl.DYNAMIC_DRAW);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+    }
+    prints.length = 0;
+  }
+  gl.blendEquation(gl.FUNC_ADD);
+  gl.disable(gl.BLEND);
+  gl.bindVertexArray(null);
+}
+function castShadows(L) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, mask.fbo);
+  gl.viewport(0, 0, MASK.w, MASK.h);
+  gl.clearColor(1, 1, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND); gl.blendEquation(gl.MIN); gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(P.shade.p);
+  gl.uniform2f(P.shade.u.u_world, WORLD.w, WORLD.h);
+  const hx = -L.dir[0], hy = -L.dir[1], hl = hyp(hx, hy) || 1;
+  gl.uniform3f(P.shade.u.u_cast, hx / hl, hy / hl, L.long);
+  gl.uniform1i(P.shade.u.u_cut, 4);
+  gl.bindVertexArray(shadeGeo.vao);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, casters.length / 6);
+  gl.blendEquation(gl.FUNC_ADD); gl.disable(gl.BLEND);
+  gl.bindVertexArray(null);
+}
+function drawDots(L, real) {
+  const r = view.rect(), n0 = Math.round(clamp(L.flakes, 0, 1) * flakes.length);
+  let n = 0;
+  const put = (x, y, size, a) => { if (n >= MAXDOT) return; const o = n++ * 4; dots[o] = x; dots[o + 1] = y; dots[o + 2] = size; dots[o + 3] = a; };
+  for (let i = 0; i < flakes.length; i++) {
+    const f = flakes[i];
+    if (i >= n0 && f.z > 0.97) continue;                        // fewer are let go when the snow eases; those in the air finish falling
+    f.z -= real * 0.3 * f.k;
+    f.x += real * (0.012 + 0.02 * f.z) + Math.sin(simT * 1.3 + f.sway) * real * 0.012 * f.z; f.y += real * 0.006 * f.z;
+    if (f.z < 0) { f.z = i < n0 ? 1 : 0.99; f.x = art(); f.y = art(); continue; }
+    if (i >= n0 && f.z >= 0.97) continue;
+    put(((f.x % 1) * 2 - 1) * 1.02, ((f.y % 1) * 2 - 1) * 1.02, (3.2 + 24 * f.z * f.z * f.z) * S.dpr, lerp(0.6, 0.07, Math.sqrt(f.z)));
+  }
+  for (const p of puffs) for (let k = 0; k < p.n; k++) powder.push({ x: p.x, y: p.y, vx: ar(-0.5, 0.5), vy: ar(-0.5, 0.5), life: 0, T: ar(0.25, 0.55) });
+  puffs.length = 0;
+  for (let i = 0; i < powder.length; i++) {
+    const p = powder[i];
+    p.life += real; p.x += p.vx * real; p.y += p.vy * real;
+    if (p.life > p.T) { powder.splice(i--, 1); continue; }
+    put((p.x - r.x0) / (r.x1 - r.x0) * 2 - 1, 1 - (p.y - r.y0) / (r.y1 - r.y0) * 2, (3 + 9 * p.life / p.T) * S.dpr, 0.5 * (1 - p.life / p.T));
+  }
+  if (!n) return;
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(P.dot.p);
+  const tint = [0, 1, 2].map((k) => 0.5 + 0.5 * Math.min(1, L.amb[k] * 1.3 + L.key[k] * 0.3));       // flakes are always a little brighter than the ground they fall on
+  gl.uniform3f(P.dot.u.u_tint, tint[0], tint[1], tint[2]);
+  gl.bindVertexArray(dotVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, dotBuf);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, dots, 0, n * 4);
+  gl.drawArrays(gl.POINTS, 0, n);
+  gl.bindVertexArray(null);
+  gl.disable(gl.BLEND);
+}
+// ?names: which animal wrote which line
+const labels = [];
+function names() {
+  const r = view.rect(), all = trails.map((t) => ({ what: t.kind, x: t.pts[Math.min(t.pts.length - 1, 4)].x, y: t.pts[Math.min(t.pts.length - 1, 4)].y })).concat(marks.slice(-24));
+  while (labels.length < all.length) { const el = document.createElement('div'); el.className = 'sn-name'; document.body.appendChild(el); labels.push(el); }
+  labels.forEach((el, i) => {
+    const m = all[i];
+    if (!m) { el.style.display = 'none'; return; }
+    el.style.display = ''; el.textContent = m.what;
+    el.style.left = ((m.x - r.x0) / (r.x1 - r.x0) * innerWidth) + 'px'; el.style.top = ((m.y - r.y0) / (r.y1 - r.y0) * innerHeight) + 'px';
+  });
+}
+
+function draw(t, real) {
+  const L = sky(simT), r = view.rect();
+  pressPrints();
+  if (frameN++ % 3 === 0 || !real) castShadows(L);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, S.w, S.h);
+  gl.useProgram(P.show.p);
+  const u = P.show.u;
+  gl.uniform2f(u.u_res, S.w, S.h); gl.uniform2f(u.u_world, WORLD.w, WORLD.h); gl.uniform2f(u.u_tex, TEX.w, TEX.h);
+  gl.uniform4f(u.u_view, r.x0, r.y0, r.x1, r.y1);
+  gl.uniform1i(u.u_snow, 0); gl.uniform1i(u.u_base, 1); gl.uniform1i(u.u_mask, 2); gl.uniform1i(u.u_furn, 3); gl.uniform1i(u.u_grain, 5);
+  gl.uniform3f(u.u_light, L.dir[0], L.dir[1], L.dir[2]); gl.uniform3f(u.u_key, L.key[0], L.key[1], L.key[2]); gl.uniform3f(u.u_amb, L.amb[0], L.amb[1], L.amb[2]);
+  gl.uniform4f(u.u_look, L.shade, L.own, L.spark, simT % 1000); gl.uniform1f(u.u_veil, L.veil); gl.uniform1f(u.u_deep, 1 / DEEP);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  drawDots(L, real);
+  if (NAMES) names(); else if (marks.length > 40) marks.length = 0;
+}
+function step(dt) {
+  advance(Math.min(dt, 0.05));
+  pump(sky(simT));
+}
+
+/* ---- the visitor ---- */
+S.canvas.addEventListener('pointerdown', (e) => {
+  const r = view.rect();
+  snap(lerp(r.x0, r.x1, e.clientX / innerWidth), lerp(r.y0, r.y1, e.clientY / innerHeight));
+});
+
+// start part-way through the night if asked to (and always, in a thumbnail, so that there is something to read at once)
+for (let n = Math.round(Kit.num('t', Kit.embed ? 118 : 0) * 30); n > 0; n--) advance(1 / 30);
+heard.length = 0;
+
+Kit.caption({
+  title: 'What the Snow Kept',
+  premise: 'A field of snow, and one night. The animals are never shown: only where each foot came down, and the sound of it. A hare’s fours, a fox’s single line, a mouse’s stitching with its tail dragged between. Sometimes a trail simply stops, between two wing marks. At dawn the whole night can be read. Then it snows.',
+  keys: 'click: snap a twig  ·  A: sound',
+  ink: true,
+});
+Kit.run({ step, draw });
+</script>
+</body>
+</html>
