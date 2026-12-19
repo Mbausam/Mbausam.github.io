@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050507">
+<title>Afterimage — simple rules, drawn in light</title>
+<meta name="description" content="Eight real-time simulations: fluid dynamics, a black hole, slime mould, strange attractors, reaction–diffusion, chaos, flocking and a koi pond. Nothing is recorded; everything is solved live in the browser.">
+<meta name="author" content="Samuel Mbau">
+<link rel="canonical" href="https://mbausam.github.io/afterimage/">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="shared/fonts.css">
+<link rel="stylesheet" href="hub.css">
+</head>
+<body>
+
+<canvas id="glow" aria-hidden="true"></canvas>
+
+<header class="bar">
+  <a class="brand" href="#top">Afterimage</a>
+  <nav>
+    <a href="#works">Index</a>
+    <a href="#about">About</a>
+    <a href="../index.html#animations">Samuel Mbau</a>
+  </nav>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <p class="eyebrow"><b id="count">Eight</b> studies in emergence<i></i><span id="year">2026</span></p>
+    <h1 class="title" id="title">Afterimage</h1>
+    <div class="lede">
+      <p class="tagline" id="tagline">Simple rules, drawn in light.</p>
+      <p class="intro" id="intro"></p>
+    </div>
+    <a class="cue" href="#works"><span>The gallery</span><i></i></a>
+  </section>
+
+  <section class="works" id="works">
+    <header class="section-head">
+      <h2>Index</h2>
+      <p>Each one is running, not playing back. Click one to step inside.</p>
+    </header>
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <section class="about" id="about">
+    <h2>Nothing on these pages is drawn, and nothing is keyframed.</h2>
+    <p class="statement">
+      Each piece is one small law of physics or biology, stepped forward sixty times a second on the graphics card.
+      The fluid really is incompressible. The light really does bend. The birds really do know only their seven
+      nearest neighbours. Change a number and the behaviour changes, because there is nothing else there to change.
+    </p>
+    <div class="notes">
+      <div>
+        <h3>How</h3>
+        <p>WebGL2 and GLSL, written by hand. No frameworks, no libraries, no build step. Open the folder and it runs, online or off.</p>
+      </div>
+      <div>
+        <h3>Speed</h3>
+        <p>Tuned on integrated laptop graphics. Every piece watches its own frame rate and quietly trades resolution or particle count to stay smooth.</p>
+      </div>
+      <div>
+        <h3>Keys</h3>
+        <p><kbd>space</kbd> pause <kbd>F</kbd> fullscreen <kbd>H</kbd> hide the label <kbd>S</kbd> save a PNG <kbd>←</kbd><kbd>→</kbd> previous, next <kbd>esc</kbd> back here</p>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <p>© <span id="foot-year">2026</span> <span id="author"></span></p>
+  <p>Set in Instrument Serif and DM Mono.</p>
+</footer>
+
+<noscript><p class="noscript">Afterimage is made of live simulations, so it needs JavaScript and WebGL2.</p></noscript>
+
+<script src="shared/manifest.js"></script>
+<script src="hub.js"></script>
+</body>
+</html>
